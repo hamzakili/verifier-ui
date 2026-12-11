@@ -1,15 +1,16 @@
 import { Link } from 'react-router-dom';
-import { Wallet, Coins, ShieldCheck, ShieldBan, MailCheck, Upload, ArrowRight, Activity, Loader2 } from 'lucide-react';
+import { Coins, ShieldCheck, ShieldBan, MailCheck, Upload, ArrowRight, Activity, Loader2 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useBulk } from '../context/BulkContext';
 import KpiCard from '../components/KpiCard';
+import CreditBalanceCard from '../components/CreditBalanceCard';
 import StatusBreakdown from '../components/StatusBreakdown';
 import ActivityTable from '../components/ActivityTable';
 import EmptyState from '../components/EmptyState';
 import { formatNumber, formatPercent } from '../lib/format';
 
 export default function Dashboard() {
-  const { account, stats, sessionCreditsUsed, history, effectiveMode, activeProviderName } = useApp();
+  const { stats, sessionCreditsUsed, history, activeProviderName } = useApp();
   const { isRunning, job, file } = useBulk();
 
   const blocked = stats.counts.invalid + stats.counts.disposable;
@@ -30,19 +31,7 @@ export default function Dashboard() {
       )}
 
       <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiCard
-          label="Remaining credits"
-          value={formatNumber(account.creditsRemaining)}
-          sub={
-            account.error && account.creditsRemaining == null
-              ? `${activeProviderName} balance unavailable`
-              : effectiveMode === 'live'
-                ? `${activeProviderName} account balance`
-                : `${activeProviderName} mock sandbox balance`
-          }
-          icon={Wallet}
-          loading={account.loading && account.creditsRemaining == null}
-        />
+        <CreditBalanceCard />
         <KpiCard
           label="Total credits used"
           value={formatNumber(stats.creditsUsed)}

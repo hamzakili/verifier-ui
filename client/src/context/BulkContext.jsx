@@ -134,7 +134,7 @@ export function BulkProvider({ children }) {
         creditsRemaining: data.creditsRemaining,
         completedAt: new Date().toISOString(),
       });
-      applyCredits(data.creditsUsed, data.creditsRemaining, provider);
+      applyCredits(data.creditsUsed, data.creditsRemaining, provider, mode);
       recordBulk({
         mode,
         provider,

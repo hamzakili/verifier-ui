@@ -1,6 +1,6 @@
-import { Menu, RefreshCw, Coins, WifiOff } from 'lucide-react';
+import { Menu, RefreshCw, Coins, WifiOff, AlertTriangle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { formatNumber } from '../lib/format';
+import { formatNumber, formatDateTime } from '../lib/format';
 
 function ApiStatus() {
   const { server, effectiveMode, activeProviderName } = useApp();
@@ -41,12 +41,22 @@ function ApiStatus() {
 
 function CreditPill() {
   const { account, refreshAccount, sessionCreditsUsed, activeProviderName } = useApp();
+  const updated = account.fetchedAt ? ` · last updated ${formatDateTime(account.fetchedAt)}` : '';
+  const title = account.stale
+    ? `Could not refresh the ${activeProviderName} balance (${account.error}). Showing the last confirmed balance${updated}; it may be outdated.`
+    : account.error
+      ? `${activeProviderName} balance unavailable: ${account.error}`
+      : `${activeProviderName} ${account.balanceSource === 'mock' ? 'mock sandbox' : 'account'} balance${updated}`;
   return (
     <div
-      className="flex items-center rounded-full border border-slate-200 bg-white py-1 pl-3 pr-1 shadow-sm"
-      title={account.error ? `${activeProviderName} balance unavailable: ${account.error}` : `${activeProviderName} credit balance`}
+      className={`flex items-center rounded-full border bg-white py-1 pl-3 pr-1 shadow-sm ${account.stale ? 'border-amber-300' : 'border-slate-200'}`}
+      title={title}
     >
-      <Coins className="mr-2 h-4 w-4 text-indigo-500" />
+      {account.stale ? (
+        <AlertTriangle className="mr-2 h-4 w-4 text-amber-500" aria-label="Balance may be outdated" />
+      ) : (
+        <Coins className="mr-2 h-4 w-4 text-indigo-500" />
+      )}
       <div className="flex items-baseline gap-1.5 text-sm">
         {account.creditsRemaining === null || account.creditsRemaining === undefined ? (
           account.error && !account.loading ? (
@@ -58,7 +68,9 @@ function CreditPill() {
           <span className="font-semibold tabular-nums text-slate-900">{formatNumber(account.creditsRemaining)}</span>
         )}
         {!(account.error && account.creditsRemaining == null) && (
-          <span className="hidden text-xs text-slate-500 md:inline">{activeProviderName} credits</span>
+          <span className="hidden text-xs text-slate-500 md:inline">
+            {activeProviderName} {account.balanceSource === 'mock' ? 'sandbox credits' : 'credits'}
+          </span>
         )}
       </div>
       <span className="mx-2.5 hidden h-4 w-px bg-slate-200 sm:block" />

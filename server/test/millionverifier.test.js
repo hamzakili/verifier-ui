@@ -109,6 +109,42 @@ test('credits endpoint', async () => {
   await assert.rejects(adapter(bad).getCredits(), (e) => e.status === 401);
 });
 
+test('credits: official fields map one-to-one and are never mixed', async () => {
+  // Reference shape from GET https://api.millionverifier.com/api/v3/credits
+  const f = fakeFetch({ '/api/v3/credits': () => ({ body: { credits: 19653, bulk_credits: 18000, renewing_credits: 1653, plan: 0 } }) });
+  const c = await adapter(f).getCredits();
+  assert.equal(c.creditsRemaining, 19653); // `credits`, not bulk + renewing or anything else
+  assert.deepEqual(c.details, { bulkCredits: 18000, renewingCredits: 1653, plan: 0 });
+  assert.equal(f.calls[0].url.href.split('?')[0], 'https://api.millionverifier.com/api/v3/credits');
+
+  // Numeric strings are accepted; a missing optional field is null, not 0.
+  const s = fakeFetch({ '/api/v3/credits': () => ({ body: { credits: '42' } }) });
+  const cs = await adapter(s).getCredits();
+  assert.equal(cs.creditsRemaining, 42);
+  assert.equal(cs.details.bulkCredits, null);
+  assert.equal(cs.details.renewingCredits, null);
+});
+
+test('credits: failures are errors, never a fake 0, and never leak the key', async () => {
+  const noKey = (e) => !String(e.message).includes(KEY);
+  for (const body of [{}, { credits: null }, { credits: 'abc' }, { credits: -1 }, { bulk_credits: 5 }]) {
+    const f = fakeFetch({ '/api/v3/credits': () => ({ body }) });
+    await assert.rejects(adapter(f).getCredits(), (e) => e.status === 502 && noKey(e), JSON.stringify(body));
+  }
+  const html = fakeFetch({ '/api/v3/credits': () => ({ body: '<html>oops</html>', contentType: 'text/html' }) });
+  await assert.rejects(adapter(html).getCredits(), (e) => e.status === 502 && noKey(e));
+  const down = fakeFetch({ '/api/v3/credits': () => ({ status: 500, body: {} }) });
+  await assert.rejects(adapter(down).getCredits(), (e) => e.status === 503 && noKey(e));
+  const neterr = async () => {
+    throw new TypeError(`fetch failed for https://api.millionverifier.com/api/v3/credits?api=${KEY}`);
+  };
+  await assert.rejects(adapter(neterr).getCredits(), (e) => e.status === 503 && noKey(e));
+  const timeout = async () => {
+    throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+  };
+  await assert.rejects(adapter(timeout).getCredits(), (e) => e.status === 503 && /in time/.test(e.message));
+});
+
 test('bulk: upload sends a multipart CSV in "file_contents"', async () => {
   let uploaded;
   const f = fakeFetch({

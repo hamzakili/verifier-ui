@@ -151,21 +151,30 @@ The React frontend calls these endpoints. Provider keys and the registry secret 
 Errors: `400 unsupported_provider`, `409 provider_not_configured`.
 
 ## `GET /account`
-Credit balance of the **active** provider (balances are never combined).
+Credit balance of the **active** provider (balances are never combined). Sent with
+`Cache-Control: no-store`. `checkedAt` is when the server read the balance.
+`balanceSource` is where the balance came from (`live` = the provider's real account,
+`mock` = simulated sandbox); `mode` is the verification mode.
 
-**MillionVerifier**
+**MillionVerifier** (from `GET https://api.millionverifier.com/api/v3/credits`).
+`creditsRemaining` = `credits` (available balance); `bulkCredits` = `bulk_credits`,
+`renewingCredits` = `renewing_credits`, `plan` = `plan`, each passed through separately.
+When a key is configured this is always the real account balance, also in mock mode.
+A malformed or failed upstream response is an error (`401`/`502`/`503`), never `0`.
 ```json
 {
-  "mode": "live", "provider": "millionverifier", "providerName": "MillionVerifier",
-  "creditsRemaining": 25487, "bulkCredits": 25487, "renewingCredits": 0, "plan": 4
+  "mode": "live", "provider": "millionverifier", "providerName": "MillionVerifier", "balanceSource": "live",
+  "creditsRemaining": 19653, "bulkCredits": 19653, "renewingCredits": 0, "plan": 0,
+  "checkedAt": "2026-12-11T07:03:23.384Z"
 }
 ```
-**NeverBounce**
+**NeverBounce** (unchanged: `creditsRemaining` = paid + free remaining; sandbox balance in mock mode)
 ```json
 {
-  "mode": "live", "provider": "neverbounce", "providerName": "NeverBounce",
+  "mode": "live", "provider": "neverbounce", "providerName": "NeverBounce", "balanceSource": "live",
   "creditsRemaining": 943, "paidCreditsRemaining": 943, "freeCreditsRemaining": 0,
-  "paidCreditsUsed": 0, "freeCreditsUsed": 0, "jobCounts": { "completed": 4, "queued": 5 }
+  "paidCreditsUsed": 0, "freeCreditsUsed": 0, "jobCounts": { "completed": 4, "queued": 5 },
+  "checkedAt": "2026-12-11T07:03:24.774Z"
 }
 ```
 

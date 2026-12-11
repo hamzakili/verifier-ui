@@ -97,10 +97,21 @@ export function createVerificationService({ config, registry }) {
       return { provider, mode: 'live', jobId: `${JOB_PREFIX[provider]}_${rawId}`, duplicate: false };
     },
 
+    /**
+     * Account balance for the active provider. `mode` is the verification mode; `balanceSource`
+     * says where the balance came from. MillionVerifier always reports its real account balance
+     * when a key is configured (the mock sandbox spends no real credits, so the real balance
+     * still applies); the simulated sandbox balance is only used when there is no key.
+     * NeverBounce behaviour is unchanged (sandbox balance in mock mode).
+     */
     async credits(requestedMode) {
       const { provider, mode, adapter } = resolve(requestedMode);
+      if (provider === 'millionverifier' && live.millionverifier) {
+        const c = await live.millionverifier.getCredits();
+        return { provider, mode, balanceSource: 'live', ...c };
+      }
       const c = await adapter.getCredits();
-      return { provider, mode, ...c };
+      return { provider, mode, balanceSource: mode, ...c };
     },
 
     async verifySingle(email, requestedMode) {

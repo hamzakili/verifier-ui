@@ -67,6 +67,13 @@ export function millionVerifierError(message) {
   return new ApiError(503, 'provider_unavailable', `MillionVerifier is temporarily unavailable (${String(message).slice(0, 120)}). ${UNAVAILABLE_HINT}`);
 }
 
+/** A credit count from the API (number or numeric string), or null if missing/invalid. */
+function toCreditCount(v) {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 function safeFilename(name) {
   const base = String(name || 'upload').replace(/[^\w.\- ]+/g, '_').replace(/\.[^.]*$/, '').slice(0, 80) || 'upload';
   return `${base}.csv`;
@@ -149,16 +156,22 @@ export function createMillionVerifierAdapter({ apiKey, apiUrl, bulkApiUrl, fetch
   }
 
   return {
+    /**
+     * GET /api/v3/credits -> { credits, bulk_credits, renewing_credits, plan }.
+     * `credits` is the available balance; the other fields are reported separately and are
+     * never summed into it. Anything malformed is an error, never a substituted 0.
+     */
     async getCredits() {
       const d = await call(creditsUrl());
-      if (typeof d.credits !== 'number') {
-        throw new ApiError(502, 'upstream_error', 'MillionVerifier did not return a credit balance.');
+      const credits = toCreditCount(d.credits);
+      if (credits === null) {
+        throw new ApiError(502, 'upstream_error', 'MillionVerifier returned an unexpected credit balance response.');
       }
       return {
-        creditsRemaining: d.credits,
+        creditsRemaining: credits,
         details: {
-          bulkCredits: d.bulk_credits ?? null,
-          renewingCredits: d.renewing_credits ?? null,
+          bulkCredits: toCreditCount(d.bulk_credits),
+          renewingCredits: toCreditCount(d.renewing_credits),
           plan: d.plan ?? null,
         },
       };

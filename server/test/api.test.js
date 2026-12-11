@@ -69,14 +69,31 @@ test('POST /api/providers/switch validation', async () => {
   assert.equal(r.body.active_provider, 'millionverifier');
 });
 
-test('credits come from the active provider (live) and mock stays separate', async () => {
-  const live = await get('/account');
+test('credits come from the official MillionVerifier balance, with fields mapped separately', async () => {
+  const before = upstreamCalls.length;
+  const res = await realFetch(`${base}/account`);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  const live = { status: res.status, body: await res.json() };
   assert.equal(live.body.provider, 'millionverifier');
   assert.equal(live.body.mode, 'live');
+  assert.equal(live.body.balanceSource, 'live');
   assert.equal(live.body.creditsRemaining, 777);
+  assert.equal(live.body.bulkCredits, 777);
+  assert.equal(live.body.renewingCredits, 0);
+  assert.equal(live.body.plan, 1);
+  assert.ok(!Number.isNaN(Date.parse(live.body.checkedAt)));
+  assert.ok(upstreamCalls.at(-1).pathname.endsWith('/api/v3/credits'));
+  assert.equal(upstreamCalls.length, before + 1);
+  assert.ok(!JSON.stringify(live.body).includes('TESTKEY'));
+});
+
+test('mock mode still reports the real MillionVerifier balance (never the sandbox or NeverBounce-shaped one)', async () => {
   const mock = await get('/account', { 'x-verifier-mode': 'mock' });
   assert.equal(mock.body.mode, 'mock');
-  assert.equal(mock.body.creditsRemaining, 500);
+  assert.equal(mock.body.balanceSource, 'live');
+  assert.equal(mock.body.creditsRemaining, 777);
+  assert.equal(mock.body.paidCreditsRemaining, undefined);
+  assert.equal(mock.body.jobCounts, undefined);
 });
 
 test('single verification via MillionVerifier keeps the old fields and adds normalized ones', async () => {
@@ -137,9 +154,10 @@ test('mock bulk flow: duplicate submission is reused, results cached, job ids ro
   assert.equal(byEmail['b@mailinator.com'], 'disposable');
   assert.equal(byEmail['c@gmial.com'], 'invalid');
 
-  // Mock credits only debited once, and only from the MillionVerifier sandbox.
-  const mock = await get('/account', h);
-  assert.equal(mock.body.creditsRemaining, 497);
+  // Mock credits only debited once, and only from the MillionVerifier sandbox (500 - 3).
+  assert.equal(r1.body.creditsRemaining, 497);
+  // ...while the account balance stays the real one.
+  assert.equal((await get('/account', h)).body.creditsRemaining, 777);
 
   // After completion, the same list may be submitted again as a new job.
   const again = await post('/verify/bulk', { emails, filename: 't.csv' }, h);

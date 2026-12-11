@@ -126,13 +126,17 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
     '/api/account',
     asyncRoute(async (req, res) => {
       req.verificationProvider = registry.getActive();
+      // A balance must never be served from a browser or proxy cache.
+      res.set('Cache-Control', 'no-store');
       const c = await service.credits(requestedMode(req));
       res.json({
         mode: c.mode,
         provider: c.provider,
         providerName: registry.nameOf(c.provider),
+        balanceSource: c.balanceSource,
         creditsRemaining: c.creditsRemaining,
         ...c.details,
+        checkedAt: new Date().toISOString(),
       });
     }),
   );

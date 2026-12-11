@@ -48,7 +48,7 @@ export default function SingleVerifier() {
     try {
       const r = await api.verifySingle(value);
       setResult(r);
-      applyCredits(r.creditsUsed, r.creditsRemaining, r.provider);
+      applyCredits(r.creditsUsed, r.creditsRemaining, r.provider, r.mode);
       recordSingle(r);
     } catch (err) {
       const title =

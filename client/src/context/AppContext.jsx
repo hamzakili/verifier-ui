@@ -10,6 +10,7 @@ const HISTORY_KEY = 'mv:history';
 const MODE_KEY = 'mv:mode';
 const SESSION_KEY = 'mv:session-credits';
 const MAX_HISTORY = 500;
+const BALANCE_REFRESH_MS = 5 * 60 * 1000;
 
 export const PROVIDER_LABELS = { millionverifier: 'MillionVerifier', neverbounce: 'NeverBounce' };
 const PROVIDER_ENV = { millionverifier: 'MILLIONVERIFIER_API_KEY', neverbounce: 'NEVERBOUNCE_API_KEY' };
@@ -86,12 +87,18 @@ export function AppProvider({ children }) {
       try {
         const info = await api.account();
         if (seq !== accountSeq.current) return info; // a newer request (e.g. after a switch) wins
-        setAccount({ loading: false, error: null, fetchedAt: new Date().toISOString(), ...info });
+        setAccount({ loading: false, error: null, stale: false, ...info, fetchedAt: info.checkedAt || new Date().toISOString() });
         return info;
       } catch (err) {
         if (seq !== accountSeq.current) return null;
-        // Never keep showing a balance we could not confirm.
-        setAccount((a) => ({ ...a, loading: false, error: err.message, creditsRemaining: null }));
+        // Keep the last confirmed balance of the SAME provider (flagged as possibly outdated);
+        // never substitute 0 and never show another provider's balance.
+        setAccount((a) => {
+          const keep = typeof a.creditsRemaining === 'number' && a.provider && a.provider === activeProviderRef.current;
+          return keep
+            ? { ...a, loading: false, error: err.message, stale: true }
+            : { ...a, loading: false, error: err.message, stale: false, creditsRemaining: null };
+        });
         if (!silent) toast.error(err.message, { title: 'Could not load credit balance' });
         return null;
       }
@@ -111,6 +118,12 @@ export function AppProvider({ children }) {
     writeJson(localStorage, MODE_KEY, preferredMode);
     refreshAll();
   }, [preferredMode, refreshAll]);
+
+  // Automatic balance refresh every 5 minutes (credits are also spent by server-side bulk jobs).
+  useEffect(() => {
+    const id = setInterval(() => refreshAccount({ silent: true }), BALANCE_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [refreshAccount]);
 
   // Re-sync with the backend when the tab regains focus (another tab may have switched provider).
   useEffect(() => {
@@ -171,12 +184,17 @@ export function AppProvider({ children }) {
   );
 
   /** Apply a new remaining balance returned by a verify call (avoids an extra round-trip). */
-  const applyCredits = useCallback((used, remaining, provider) => {
+  const applyCredits = useCallback((used, remaining, provider, mode) => {
     const p = provider || activeProviderRef.current || 'unknown';
     if (used) setSessionCredits((s) => ({ ...s, [p]: (s[p] || 0) + used }));
-    // Only update the displayed balance if it belongs to the provider currently shown.
+    // Only update the displayed balance if it belongs to the provider currently shown, and comes
+    // from the same source (a mock-sandbox result must never overwrite a real account balance).
     if (typeof remaining === 'number' && p === activeProviderRef.current) {
-      setAccount((a) => ({ ...a, creditsRemaining: remaining, error: null, fetchedAt: new Date().toISOString() }));
+      setAccount((a) =>
+        mode && a.balanceSource && mode !== a.balanceSource
+          ? a
+          : { ...a, creditsRemaining: remaining, error: null, stale: false, fetchedAt: new Date().toISOString() },
+      );
     }
   }, []);
 
