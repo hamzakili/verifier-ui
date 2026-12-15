@@ -6,11 +6,12 @@
  * the user decides whether to switch providers (prevents surprise credit spend).
  */
 import { createHash } from 'node:crypto';
-import { ApiError } from './errors.js';
+import { ApiError, unconfirmedSubmission } from './errors.js';
 import { createMockClient } from './mock.js';
 import { createNeverBounceClient } from './neverbounce.js';
 import { createNeverBounceAdapter } from './providers/neverbounceAdapter.js';
 import { createMillionVerifierAdapter, MILLIONVERIFIER_FLAGS } from './providers/millionverifier.js';
+import { createRateLimiter, withRateLimit } from './providers/rateLimiter.js';
 
 // Public bulk job ids carry their provider + mode so status/results always reach the
 // right backend, even after the user switches provider mid-job: e.g. "mv_32585142",
@@ -22,15 +23,35 @@ const JOB_ID_RE = /^(mv|nb)(-mock)?_(.+)$/;
 const INFLIGHT_TTL_MS = 6 * 60 * 60 * 1000;
 const RESULTS_CACHE_MAX = 20;
 
+/**
+ * A provider job the provider itself reports as stopped. 'paused' (MillionVerifier: usually not enough
+ * credits) can be resumed at the provider and the SAME job re-attached; anything else (canceled, error,
+ * NeverBounce failed) will never produce results.
+ */
+export const providerFailureCode = (rawStatus) => (rawStatus === 'paused' ? 'provider_job_paused' : 'provider_job_failed');
+
 export function createVerificationService({ config, registry }) {
+  // One limiter per provider account, shared by all jobs and requests (queues, never blocks a job),
+  // plus separate lanes for uploads (submissions) and for watching existing provider jobs.
+  const makeLimiters = (limits) => ({
+    account: createRateLimiter(limits),
+    submit: limits.submit ? createRateLimiter(limits.submit) : null,
+    monitor: limits.monitor ? createRateLimiter(limits.monitor) : null,
+  });
+  const limiters = {
+    millionverifier: makeLimiters(config.providers.millionverifier.limits),
+    neverbounce: makeLimiters(config.providers.neverbounce.limits),
+  };
+  const limited = (target, l) => withRateLimit(target, l.account, { submit: l.submit, monitor: l.monitor });
   const live = {
     millionverifier: registry.isConfigured('millionverifier')
-      ? createMillionVerifierAdapter(config.providers.millionverifier)
+      ? limited(createMillionVerifierAdapter(config.providers.millionverifier), limiters.millionverifier)
       : null,
     neverbounce: registry.isConfigured('neverbounce')
-      ? createNeverBounceAdapter(createNeverBounceClient(config.providers.neverbounce.apiKey))
+      ? createNeverBounceAdapter(limited(createNeverBounceClient(config.providers.neverbounce.apiKey), limiters.neverbounce))
       : null,
   };
+  const laneStats = (l) => ({ ...l.account.stats(), submit: l.submit?.stats() ?? null, monitor: l.monitor?.stats() ?? null });
 
   // Separate sandbox per provider: balances are never shared or combined.
   const mock = {
@@ -83,6 +104,9 @@ export function createVerificationService({ config, registry }) {
   return {
     resolve,
 
+    /** Provider request limiter state (queue depth etc.), for status/diagnostics. */
+    limiterStats: () => ({ millionverifier: laneStats(limiters.millionverifier), neverbounce: laneStats(limiters.neverbounce) }),
+
     /** The adapter for a provider + mode, or null when that provider has no key (live). */
     adapterFor: (provider, mode) => (mode === 'live' ? live[provider] : mock[provider]) || null,
 
@@ -125,21 +149,33 @@ export function createVerificationService({ config, registry }) {
      * options.provider pins the provider (default: the active one).
      * Returns providerJobRef (the provider's own job id) for live jobs so callers can re-attach.
      */
-    async createBulkJob(rows, filename, requestedMode, { provider: pinned } = {}) {
+    /**
+     * options.dedupe: return the still-running job for an identical submission (legacy
+     * /api/verify/bulk double-submit protection only; independent jobs never share a job).
+     * options.onSubmitted(ref) runs as soon as a live provider accepted the upload.
+     */
+    async createBulkJob(rows, filename, requestedMode, { provider: pinned, dedupe = false, onSubmitted } = {}) {
       const { provider, mode, adapter } = resolve(requestedMode, pinned);
 
-      // Prevent duplicate submissions of the same list while a job for it is still running.
-      const fp = fingerprint(provider, mode, rows);
-      const existing = inflight.get(fp);
+      const fp = dedupe ? fingerprint(provider, mode, rows) : null;
+      const existing = fp && inflight.get(fp);
       if (existing && Date.now() - existing.at < INFLIGHT_TTL_MS) {
         const m = JOB_ID_RE.exec(existing.jobId);
         return { provider, mode, jobId: existing.jobId, duplicate: true, providerJobRef: mode === 'live' && m ? m[3] : null };
       }
 
-      const rawId = await adapter.createJob(rows, filename);
+      let rawId;
+      try {
+        rawId = await adapter.createJob(rows, filename);
+      } catch (err) {
+        throw mode === 'live' && err.requestSent === 'unknown' ? unconfirmedSubmission(provider, err) : err;
+      }
+      if (mode === 'live') onSubmitted?.(rawId);
       const jobId = `${JOB_PREFIX[provider]}${mode === 'mock' ? '-mock' : ''}_${rawId}`;
-      inflight.set(fp, { jobId, at: Date.now() });
-      jobFingerprints.set(jobId, fp);
+      if (fp) {
+        inflight.set(fp, { jobId, at: Date.now() });
+        jobFingerprints.set(jobId, fp);
+      }
       return { provider, mode, jobId, duplicate: false, providerJobRef: mode === 'live' ? rawId : null };
     },
 
@@ -147,7 +183,7 @@ export function createVerificationService({ config, registry }) {
       const { provider, mode, rawId, adapter } = resolveJob(jobId);
       const s = await adapter.jobStatus(rawId);
       if (s.stage === 'failed') releaseJob(jobId);
-      return { provider, mode, jobId, ...s };
+      return { provider, mode, jobId, ...s, ...(s.stage === 'failed' ? { failureCode: providerFailureCode(s.rawStatus) } : {}) };
     },
 
     async bulkResults(jobId) {

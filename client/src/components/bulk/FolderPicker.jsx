@@ -181,7 +181,7 @@ export default function FolderPicker({ value, onChange }) {
 
       <p className="text-sm text-slate-600">
         {selected ? (
-          <>Results will be saved to <span className="font-medium text-slate-900">{selected.path}</span> / <span className="font-mono text-xs">Job_YYYYMMDD_NNN</span></>
+          <>Results will be saved to <span className="font-medium text-slate-900">{selected.path}</span>, in a new folder named after this job</>
         ) : (
           <span className="text-amber-700">Select a destination folder.</span>
         )}

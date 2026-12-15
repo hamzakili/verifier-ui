@@ -56,7 +56,12 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
   const service = createVerificationService({ config, registry });
   const store =
     injectedStore === undefined ? (config.registryEnabled ? createEmailRegistryService(config.registryApi) : null) : injectedStore;
-  const central = createCentralVerification({ service, store, options: config.registryOptions, timing: centralTiming });
+  const central = createCentralVerification({
+    service,
+    store,
+    options: config.registryOptions,
+    timing: { monitorMaxMs: config.providerMonitor?.maxMs, monitorMaxBackoffMs: config.providerMonitor?.maxBackoffMs, ...(centralTiming || {}) },
+  });
   const requestedMode = (req) => (req.get('x-verifier-mode') === 'mock' ? 'mock' : 'live');
 
   let healthCache = { at: 0, value: null };
@@ -238,7 +243,8 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
 
       const filename = String(req.body?.filename || `upload-${Date.now()}.csv`).slice(0, 120);
       // Email-first: reused / in-progress emails are never sent to the provider.
-      const job = await central.createBulkJob(rows, filename, requestedMode(req), { source: sourceOf(req, 'csv_import') });
+      // dedupe: an identical list re-submitted while its job still runs (double click) gets the same job.
+      const job = await central.createBulkJob(rows, filename, requestedMode(req), { source: sourceOf(req, 'csv_import'), dedupe: true });
 
       res.status(job.duplicate ? 200 : 201).json({
         mode: job.mode,
@@ -371,6 +377,39 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
           options: bulkOptions || {},
         });
   if (bulk) app.use('/api', bulk.router);
+
+  /**
+   * Operational diagnostics: runner capacity and activity, job/registry backlogs, provider limiter
+   * queues, database integrity/size, process memory/CPU and disk space. Never returns keys, tokens,
+   * email addresses or owner data.
+   */
+  app.get(
+    '/api/diagnostics',
+    asyncRoute(async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      let disk = null;
+      if (bulk?.storage?.root) {
+        try {
+          const { statfs } = await import('node:fs/promises');
+          const s = await statfs(bulk.storage.root).catch(() => statfs(process.cwd()));
+          disk = { totalBytes: s.blocks * s.bsize, freeBytes: s.bavail * s.bsize, usedPercent: s.blocks ? Math.round((1 - s.bavail / s.blocks) * 1000) / 10 : null };
+        } catch {
+          disk = null;
+        }
+      }
+      const { loadavg, cpus } = await import('node:os');
+      const mem = process.memoryUsage();
+      res.json({
+        success: true,
+        at: new Date().toISOString(),
+        process: { pid: process.pid, uptimeSeconds: Math.round(process.uptime()), node: process.version, rssBytes: mem.rss, heapUsedBytes: mem.heapUsed, loadAvg: loadavg(), cpus: cpus().length },
+        disk,
+        providers: service.limiterStats(),
+        registry: central.enabled ? central.registryStatus() : { enabled: false },
+        bulk: bulk ? bulk.diagnostics() : null,
+      });
+    }),
+  );
 
   app.use('/api', (req, res) => {
     res.status(404).json({ success: false, error: { code: 'not_found', message: `No route for ${req.method} ${req.originalUrl}` } });

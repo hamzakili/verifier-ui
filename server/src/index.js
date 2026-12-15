@@ -3,7 +3,7 @@ import { loadConfig } from './config.js';
 import { createApp } from './app.js';
 
 const config = loadConfig();
-const { app, registry, store, bulk } = createApp(config);
+const { app, registry, store, bulk, central } = createApp(config);
 
 const server = app.listen(config.port, async () => {
   console.log(`\n  Verifier API listening on http://localhost:${config.port}`);
@@ -28,7 +28,14 @@ const server = app.listen(config.port, async () => {
   if (bulk) {
     // Resume bulk verification jobs that were running when the server last stopped.
     const resumed = bulk.runner.recover();
-    console.log(`  ● Bulk verification jobs  ready${resumed ? ` — resuming ${resumed} interrupted job(s)` : ''}`);
+    console.log(
+      `  ● Bulk verification jobs  ready — up to ${config.bulk.maxConcurrentJobs} job(s) at once${resumed ? `; resuming ${resumed} interrupted job(s)` : ''}`,
+    );
+    if (bulk.db.integrity !== 'ok' && bulk.db.integrity !== 'not checked') console.error(`  ✗ Bulk database integrity check: ${bulk.db.integrity}`);
+    const backlog = bulk.journal.stats();
+    if (backlog.pending || backlog.failed) {
+      console.log(`  ● Registry sync backlog  ${backlog.pending} pending, ${backlog.failed} failed (retry failed ones from the job page)`);
+    }
   }
 
   for (const w of config.warnings) console.warn(`  ! ${w}`);
@@ -45,6 +52,8 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     server.close();
     const force = setTimeout(() => process.exit(0), 5_000);
     force.unref();
+    // Unsent registry saves stay 'pending' in registry_sync_queue and are re-sent on the next start.
+    central?.shutdown?.();
     await bulk?.close().catch(() => {});
     process.exit(0);
   });

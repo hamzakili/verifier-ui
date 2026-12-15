@@ -28,6 +28,41 @@ export const BATCH_STATUS_META = {
   paused: { label: 'Paused', badge: 'bg-amber-50 text-amber-800 ring-amber-600/25' },
 };
 
+/** Registry synchronisation (separate from verification: a sync problem never changes the results). */
+export const REGISTRY_SYNC_META = {
+  disabled: { label: 'Registry off', tone: 'slate', hint: 'The email registry is not used for this job.' },
+  unknown: { label: 'Unknown', tone: 'slate', hint: 'The synchronisation state is not available.' },
+  waiting: { label: 'Waiting for results', tone: 'slate', hint: 'Results are sent to the registry as each batch is verified.' },
+  nothing_to_sync: { label: 'Nothing to sync', tone: 'slate', hint: 'Every result came from the registry already.' },
+  pending: { label: 'Sync pending', tone: 'sky', hint: 'Verified results are being saved to the registry (rate-limited). Verification itself is complete for these records.' },
+  partially_failed: { label: 'Sync partially failed', tone: 'red', hint: 'Some results could not be saved to the registry. The verification results are safe; retry the sync once the registry is available.' },
+  completed: { label: 'Synced', tone: 'emerald', hint: 'All verified results are saved in the registry.' },
+};
+
+/** What a batch's error_kind means, in plain words. */
+export const ERROR_KIND_LABEL = {
+  provider: 'Provider error',
+  provider_monitoring: 'Provider unreachable',
+  registry: 'Registry unavailable',
+  network: 'Network error',
+  storage: 'Storage error',
+  database: 'Database error',
+  queue: 'Task lost',
+  verification: 'Verification error',
+};
+
+/**
+ * Provider job state of a batch: whether its results are already paid for at the provider and what a
+ * Retry will do (re-attach to the same provider job, or submit it again).
+ */
+export function batchProviderNote(batch) {
+  if (batch.submission_state === 'provider_failed') return 'The provider stopped this job; Retry submits the batch again.';
+  if (batch.submission_state === 'provider_lost') return 'The provider no longer knows this job; check its dashboard, then Retry submits again.';
+  if (batch.submission_state === 'submitting' && !batch.provider_job_ref) return 'Upload not confirmed by the provider; check its dashboard before retrying.';
+  if (batch.provider_job_ref && batch.status === 'failed') return 'Retry re-attaches to the existing provider job (no new charge).';
+  return null;
+}
+
 /** Statuses in which the server is still working on the job (the job page keeps polling). */
 export const ACTIVE_JOB_STATUSES = ['queued', 'processing', 'pausing', 'cancelling'];
 export const isActiveJob = (status) => ACTIVE_JOB_STATUSES.includes(status);
@@ -101,4 +136,23 @@ export function readFileText(file) {
     r.onerror = () => reject(new Error('The file could not be read.'));
     r.readAsText(file);
   });
+}
+
+/** Job names shown to people: the display name (renamable), falling back for older API responses. */
+export const MAX_JOB_NAME = 120;
+export function jobLabel(job) {
+  return job?.display_name || job?.job_name || 'Bulk verification job';
+}
+
+/** Folder names shown to people: a job folder shows its job's label, any other folder its own name. */
+export function folderLabel(folder) {
+  return folder?.display_name || folder?.folder_name || '';
+}
+
+/** Client-side check matching the server's rename rules; returns an error message or null. */
+export function validateJobName(raw) {
+  const name = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return 'Enter a name for this job.';
+  if (name.length > MAX_JOB_NAME) return `Job names can be at most ${MAX_JOB_NAME} characters.`;
+  return null;
 }

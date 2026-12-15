@@ -6,6 +6,7 @@ import { useToast } from '../context/ToastContext';
 import ActivityTable from '../components/ActivityTable';
 import EmptyState from '../components/EmptyState';
 import { JobStatusPill } from '../components/bulk/StatusPill';
+import { jobLabel } from '../lib/bulkJobs';
 import { api, downloadFromApi, downloadPaths } from '../lib/api';
 import { downloadCsv } from '../lib/csv';
 import { formatDateTime, formatNumber } from '../lib/format';
@@ -171,7 +172,7 @@ function BulkJobHistory() {
             <tbody className="divide-y divide-slate-100">
               {state.jobs.map((j) => (
                 <tr key={j.id} className="hover:bg-slate-50/60">
-                  <td className="td"><Link to={`/bulk-jobs/${j.id}`} className="font-medium text-indigo-700 hover:underline">{j.job_name}</Link></td>
+                  <td className="td"><Link to={`/bulk-jobs/${j.id}`} className="block max-w-[260px] truncate font-medium text-indigo-700 hover:underline" title={jobLabel(j)}>{jobLabel(j)}</Link></td>
                   <td className="td text-right tabular-nums">{formatNumber(j.total_eligible)}</td>
                   <td className="td whitespace-nowrap text-xs">
                     <span className="text-emerald-700">{formatNumber(j.counts.valid)} valid</span> · <span className="text-red-700">{formatNumber(j.counts.invalid)} invalid</span> ·{' '}
@@ -182,7 +183,7 @@ function BulkJobHistory() {
                   <td className="td"><JobStatusPill status={j.status} /></td>
                   <td className="td text-right">
                     {j.files.some((f) => f.kind === 'all_results') ? (
-                      <button className="btn-ghost px-2 py-1" aria-label={`Download results of ${j.job_name}`} onClick={() => downloadFromApi(downloadPaths.job(j.id)).catch((e) => toast.error(e.message))}>
+                      <button className="btn-ghost px-2 py-1" aria-label={`Download results of ${jobLabel(j)}`} onClick={() => downloadFromApi(downloadPaths.job(j.id)).catch((e) => toast.error(e.message))}>
                         <Download className="h-4 w-4" />
                       </button>
                     ) : (

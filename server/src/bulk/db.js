@@ -169,19 +169,89 @@ const MIGRATIONS = [
       CREATE INDEX ix_files_folder ON verification_files (folder_id);
     `,
   },
+  {
+    // Independent concurrent jobs: expiring batch leases (safe claiming across workers/processes),
+    // a persisted provider-submission state (no blind re-submission after an ambiguous upload),
+    // and provider-reported credit usage per batch / job. Additive only: no existing data changes.
+    id: 2,
+    name: 'concurrent_jobs_leases_submission_credits',
+    sql: `
+      ALTER TABLE bulk_verification_batches ADD COLUMN lease_expires_at TEXT;
+      ALTER TABLE bulk_verification_batches ADD COLUMN submission_state TEXT;   -- NULL | submitting | submitted
+      ALTER TABLE bulk_verification_batches ADD COLUMN submitted_at TEXT;
+      ALTER TABLE bulk_verification_batches ADD COLUMN credits_used INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE bulk_verification_jobs ADD COLUMN credits_used INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX ix_batches_status_lease ON bulk_verification_batches (status, lease_expires_at);
+    `,
+  },
+  {
+    // Durable registry synchronisation: one row per verification result that must reach the Email
+    // Registry API. Tracked independently of provider verification (a registry outage never makes a
+    // verification run again). Additive only: no existing table or row changes.
+    id: 3,
+    name: 'registry_sync_queue',
+    sql: `
+      CREATE TABLE registry_sync_queue (
+        id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+        normalized_email   TEXT NOT NULL,
+        payload_json       TEXT NOT NULL,
+        status             TEXT NOT NULL,          -- pending | synced | failed (dead letter; manual retry)
+        attempts           INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at    TEXT,
+        last_error_code    TEXT,
+        last_http_status   INTEGER,
+        last_error         TEXT,
+        job_id             TEXT,                   -- bulk job / batch the result belongs to (NULL: single or legacy bulk)
+        batch_id           TEXT,
+        source             TEXT,
+        registry_record_id TEXT,
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL,
+        synced_at          TEXT
+      );
+      -- Duplicate detection: at most one unsent row per email per job.
+      CREATE UNIQUE INDEX ux_registry_sync_pending ON registry_sync_queue (normalized_email, IFNULL(job_id, '')) WHERE status = 'pending';
+      CREATE INDEX ix_registry_sync_job_status ON registry_sync_queue (job_id, status);
+      CREATE INDEX ix_registry_sync_status ON registry_sync_queue (status, next_attempt_at);
+    `,
+  },
+  {
+    // User-facing job label (renamable). Additive and nullable: existing rows are NOT rewritten;
+    // a NULL display_name is derived on read from the uploaded file name (bulk/naming.js).
+    // job_name, the job id and the Job_YYYYMMDD_NNN folder name stay the internal identifiers.
+    id: 4,
+    name: 'bulk_job_display_name',
+    sql: `ALTER TABLE bulk_verification_jobs ADD COLUMN display_name TEXT;`,
+  },
 ];
 
-export function openBulkDatabase(file) {
+/**
+ * options.busyTimeoutMs: how long a write waits for another connection's lock before SQLITE_BUSY.
+ * options.logger: integrity-check result on open.
+ */
+export function openBulkDatabase(file, { busyTimeoutMs = 10_000, logger = console } = {}) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec('PRAGMA foreign_keys = ON;');
+  db.exec(`PRAGMA busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))};`);
+  let integrity = 'not checked';
   if (file !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL;');
     db.exec('PRAGMA synchronous = NORMAL;');
+    // Cheap structural check (the database is small); a damaged file is reported loudly at startup
+    // instead of failing later in the middle of a batch. Restore from a backup if this is not "ok".
+    try {
+      integrity = db.prepare('PRAGMA quick_check').all().map((r) => Object.values(r)[0]).join('; ');
+    } catch (err) {
+      integrity = `failed: ${err.message}`;
+    }
+    if (integrity !== 'ok') logger.error?.(`[bulk] ${JSON.stringify({ event: 'db_integrity_problem', file, result: integrity.slice(0, 500) })}`);
   }
-  db.exec('PRAGMA busy_timeout = 5000;');
   migrate(db);
-  return wrap(db);
+  const wrapped = wrap(db);
+  wrapped.file = file;
+  wrapped.integrity = integrity;
+  return wrapped;
 }
 
 function migrate(db) {
@@ -218,10 +288,15 @@ function wrap(db) {
     get: (sql, ...p) => stmt(sql).get(...p),
     all: (sql, ...p) => stmt(sql).all(...p),
     run: (sql, ...p) => stmt(sql).run(...p),
-    /** Run fn inside one transaction (nested calls join the outer one). */
+    /**
+     * Run fn inside one short write transaction (nested calls join the outer one). fn must be
+     * synchronous: node:sqlite is synchronous, so a transaction can never stay open across an
+     * external request. BEGIN IMMEDIATE takes the write lock up front (waits up to busy_timeout), so
+     * a transaction never fails half-way with SQLITE_BUSY on its first write.
+     */
     tx(fn) {
       if (depth > 0) return fn();
-      db.exec('BEGIN IMMEDIATE');
+      db.exec('BEGIN IMMEDIATE'); // throws SQLITE_BUSY after busy_timeout: nothing was started
       depth += 1;
       try {
         const r = fn();
@@ -230,11 +305,22 @@ function wrap(db) {
         return r;
       } catch (err) {
         depth -= 1;
-        db.exec('ROLLBACK');
+        try {
+          if (db.isTransaction !== false) db.exec('ROLLBACK');
+        } catch {
+          /* SQLite may already have rolled back (e.g. SQLITE_FULL); the original error matters */
+        }
         throw err;
       }
     },
     migrations: () => db.prepare('SELECT id, name, applied_at FROM schema_migrations ORDER BY id').all(),
+    /** Size of the database and its WAL (diagnostics). */
+    sizes() {
+      const page = db.prepare('PRAGMA page_size').get().page_size;
+      const pages = db.prepare('PRAGMA page_count').get().page_count;
+      const free = db.prepare('PRAGMA freelist_count').get().freelist_count;
+      return { bytes: page * pages, freeBytes: page * free };
+    },
     close: () => db.close(),
   };
 }

@@ -101,6 +101,10 @@ export const api = {
   verificationJobAction: (id, action) => request(`/api/bulk-verification/jobs/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: {} }),
   retryVerificationBatch: (jobId, batchId) =>
     request(`/api/bulk-verification/jobs/${encodeURIComponent(jobId)}/batches/${encodeURIComponent(batchId)}/retry`, { method: 'POST', body: {} }),
+  /** Changes only the user-facing label; the job id, job_name, folder and files stay as they are. */
+  renameVerificationJob: (id, displayName) =>
+    request(`/api/bulk-verification/jobs/${encodeURIComponent(id)}`, { method: 'PATCH', body: { display_name: displayName } }),
+  retryRegistrySync: (jobId) => request(`/api/bulk-verification/jobs/${encodeURIComponent(jobId)}/registry-sync/retry`, { method: 'POST', body: {} }),
 };
 
 function query(params) {

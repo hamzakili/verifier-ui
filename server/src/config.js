@@ -32,6 +32,38 @@ function positiveInt(value, fallback, allowZero = false) {
   return Number.isInteger(n) && (n > 0 || (allowZero && n === 0)) ? n : fallback;
 }
 
+/** Integer setting within [min, max]; anything else falls back to the default (or is clamped) with a warning. */
+function boundedInt(env, name, fallback, min, max, warnings) {
+  const raw = env[name];
+  if (raw === undefined || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n)) {
+    warnings.push(`${name}="${String(raw).slice(0, 40)}" is not an integer; using ${fallback}`);
+    return fallback;
+  }
+  if (n < min || n > max) {
+    const v = Math.min(max, Math.max(min, n));
+    warnings.push(`${name}=${n} is outside ${min}–${max}; using ${v}`);
+    return v;
+  }
+  return n;
+}
+
+/** Account-level and per-lane request limits for one provider (see providers/rateLimiter.js). */
+function providerLimits(env, prefix, warnings) {
+  return {
+    maxConcurrent: positiveInt(env[`${prefix}_MAX_CONCURRENT_REQUESTS`], 10),
+    perSecond: positiveInt(env[`${prefix}_REQUESTS_PER_SECOND`], 20),
+    // Uploads (new provider jobs) in flight at once, across every bulk job.
+    submit: { maxConcurrent: boundedInt(env, `${prefix}_MAX_CONCURRENT_SUBMISSIONS`, 2, 1, 20, warnings), perSecond: 0 },
+    // Status / results requests for existing provider jobs.
+    monitor: {
+      maxConcurrent: boundedInt(env, `${prefix}_MAX_CONCURRENT_MONITOR_REQUESTS`, 4, 1, 50, warnings),
+      perSecond: boundedInt(env, `${prefix}_MONITOR_REQUESTS_PER_SECOND`, 5, 1, 100, warnings),
+    },
+  };
+}
+
 export function loadConfig(env = process.env) {
   const warnings = [];
 
@@ -56,10 +88,20 @@ export function loadConfig(env = process.env) {
         apiKey: (env.MILLIONVERIFIER_API_KEY || '').trim(),
         apiUrl: httpsUrl(env.MILLIONVERIFIER_API_URL, DEFAULT_MV_API_URL, 'MILLIONVERIFIER_API_URL', warnings),
         bulkApiUrl: httpsUrl(env.MILLIONVERIFIER_BULK_API_URL, DEFAULT_MV_BULK_URL, 'MILLIONVERIFIER_BULK_API_URL', warnings),
+        // Account-level request limits shared by all jobs (set them to what your plan allows).
+        limits: providerLimits(env, 'MILLIONVERIFIER', warnings),
       },
       neverbounce: {
         apiKey: (env.NEVERBOUNCE_API_KEY || '').trim(),
+        limits: providerLimits(env, 'NEVERBOUNCE', warnings),
       },
+    },
+    // Watching an already-submitted provider job: transient errors (monitor_pending, 429, 5xx,
+    // timeouts) are retried with back-off and NEVER re-submit the job. Monitoring gives up only after
+    // this long without a single successful status check (default 6 h).
+    providerMonitor: {
+      maxMs: boundedInt(env, 'PROVIDER_MONITOR_MAX_MS', 6 * 60 * 60_000, 60_000, 48 * 60 * 60_000, warnings),
+      maxBackoffMs: boundedInt(env, 'PROVIDER_MONITOR_MAX_BACKOFF_MS', 60_000, 1_000, 15 * 60_000, warnings),
     },
     // Centralized email registry: the Laravel Email Registry API (server-side only; the token never reaches the browser).
     registryApi: {
@@ -75,13 +117,26 @@ export function loadConfig(env = process.env) {
       maxAgeDays: positiveInt(env.EMAIL_REGISTRY_MAX_AGE_DAYS, 0, true),
       // Saves per minute; keep below the registry's API_RATE_LIMIT (Laravel default 120/min per IP).
       saveRatePerMinute: positiveInt(env.EMAIL_REGISTRY_SAVE_RATE_PER_MINUTE, 90),
+      // Durable registry synchronisation (registry_sync_queue): requests in flight, attempts per
+      // record before it is parked as "failed" (manual retry from the job page), longest back-off.
+      saveQueue: {
+        concurrency: boundedInt(env, 'EMAIL_REGISTRY_SYNC_CONCURRENCY', 2, 1, 10, warnings),
+        maxAttempts: boundedInt(env, 'EMAIL_REGISTRY_SYNC_MAX_ATTEMPTS', 12, 1, 100, warnings),
+        maxDelayMs: boundedInt(env, 'EMAIL_REGISTRY_SYNC_MAX_BACKOFF_MS', 10 * 60_000, 1_000, 60 * 60_000, warnings),
+      },
     },
     // Bulk Verification Jobs: persistent job state (SQLite) and private result-file storage.
     bulk: {
       dbFile: (env.BULK_DB_FILE || '').trim() || (UNDER_TEST ? ':memory:' : join(SERVER_DIR, 'data', 'bulk-verification.sqlite')),
       storageDir: (env.BULK_STORAGE_DIR || '').trim() || (UNDER_TEST ? join(tmpdir(), `verifier-bulk-test-${process.pid}`) : join(SERVER_DIR, 'storage', 'bulk-files')),
-      maxConcurrentJobs: positiveInt(env.BULK_MAX_CONCURRENT_JOBS, 1),
-      pollMs: positiveInt(env.BULK_POLL_MS, 3_000),
+      // Independent jobs run side by side; these are capacity limits, not ownership locks.
+      // Recommended production start: 3 (validate provider capacity before raising it).
+      maxConcurrentJobs: boundedInt(env, 'BULK_MAX_CONCURRENT_JOBS', 3, 1, 20, warnings),
+      batchConcurrency: boundedInt(env, 'BULK_BATCH_CONCURRENCY', 1, 1, 5, warnings), // batches of ONE job in flight at once
+      leaseMs: boundedInt(env, 'BULK_LEASE_MS', 120_000, 10_000, 30 * 60_000, warnings), // batch lease; renewed while working
+      pollMs: boundedInt(env, 'BULK_POLL_MS', 3_000, 250, 60_000, warnings),
+      dbBusyTimeoutMs: boundedInt(env, 'BULK_DB_BUSY_TIMEOUT_MS', 10_000, 1_000, 120_000, warnings),
+      sweepMs: boundedInt(env, 'BULK_SWEEP_MS', 60_000, 5_000, 30 * 60_000, warnings),
     },
     warnings,
   };

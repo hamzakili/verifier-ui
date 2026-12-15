@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ChevronLeft, ChevronRight, Pause, Play, XCircle, Download, RotateCcw, Eye, FolderOpen, AlertTriangle, Loader2, FileText, Database, Copy,
+  ChevronLeft, ChevronRight, Pause, Play, XCircle, Download, RotateCcw, Eye, FolderOpen, AlertTriangle, Loader2, FileText, Database, Copy, RefreshCw, Pencil,
 } from 'lucide-react';
 import { api, downloadFromApi, downloadPaths } from '../lib/api';
 import { useToast } from '../context/ToastContext';
 import { STATUS_META, STATUS_ORDER } from '../lib/status';
-import { batchDisplayStatus, formatBytes, formatDuration, isActiveJob, pad3 } from '../lib/bulkJobs';
+import { batchDisplayStatus, batchProviderNote, ERROR_KIND_LABEL, formatBytes, formatDuration, isActiveJob, jobLabel, pad3, REGISTRY_SYNC_META } from '../lib/bulkJobs';
 import { formatDateTime, formatNumber } from '../lib/format';
 import { JobStatusPill, BatchStatusPill, ProgressBar, toneFor } from '../components/bulk/StatusPill';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
+import RenameJobModal from '../components/bulk/RenameJobModal';
 import EmptyState from '../components/EmptyState';
 
 const POLL_MS = 2000;
@@ -23,6 +24,7 @@ export default function BulkJobDetail() {
   const [busy, setBusy] = useState(null); // action in progress
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [viewBatch, setViewBatch] = useState(null);
+  const [renaming, setRenaming] = useState(false);
   const ctrlRef = useRef(null);
 
   const refresh = useCallback(async () => {
@@ -107,8 +109,11 @@ export default function BulkJobDetail() {
         <div className="min-w-0">
           <Link to="/bulk-jobs" className="inline-flex items-center gap-1 text-sm text-slate-500 hover:text-slate-800"><ChevronLeft className="h-4 w-4" /> Bulk Verification Jobs</Link>
           <div className="mt-1 flex flex-wrap items-center gap-3">
-            <h1 className="truncate text-xl font-semibold tracking-tight text-slate-900">{job.job_name}</h1>
+            <h1 className="min-w-0 max-w-full truncate text-xl font-semibold tracking-tight text-slate-900" title={jobLabel(job)}>{jobLabel(job)}</h1>
             <JobStatusPill status={job.status} />
+            <button className="btn-ghost px-2 py-1 text-sm text-slate-500 hover:text-indigo-700" onClick={() => setRenaming(true)} aria-label="Rename job" title="Rename">
+              <Pencil className="h-4 w-4" /> Rename
+            </button>
           </div>
           <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-slate-500">
             <div className="flex items-center gap-1">
@@ -120,7 +125,7 @@ export default function BulkJobDetail() {
             </div>
             <div><dt className="inline">Created </dt><dd className="inline text-slate-700">{formatDateTime(job.created_at)}</dd></div>
             <div><dt className="inline">Source </dt><dd className="inline text-slate-700">{job.source_filename}</dd></div>
-            <div><dt className="inline">Destination </dt><dd className="inline text-slate-700">{job.job_folder?.path ?? job.destination_folder?.path}</dd></div>
+            <div><dt className="inline">Destination </dt><dd className="inline text-slate-700" title={job.job_folder?.path}>{job.destination_folder ? `${job.destination_folder.path} / ${jobLabel(job)}` : job.job_folder?.path}</dd></div>
             <div><dt className="inline">Provider </dt><dd className="inline text-slate-700">{job.configuration.provider_name} · {job.configuration.mode === 'live' ? 'Live' : 'Mock'}</dd></div>
           </dl>
         </div>
@@ -168,6 +173,19 @@ export default function BulkJobDetail() {
           {formatNumber(job.counts.failed)} record(s) could not be verified. Use Retry on the affected batch to verify only those records again.
         </Banner>
       )}
+      {job.provider_issue && isActiveJob(job.status) && (
+        <Banner tone="amber" icon={RefreshCw} spin title={`${job.configuration.provider_name} is temporarily not reporting progress`}>
+          {job.provider_issue.lastError} The batch was already submitted and is not sent again; status checks continue automatically
+          {job.provider_issue.since ? ` (last successful check ${formatDateTime(job.provider_issue.since)})` : ''}.
+        </Banner>
+      )}
+      {job.registry_sync?.status === 'partially_failed' && (
+        <Banner tone="amber" icon={Database} title="Some results are not in the email registry yet">
+          {formatNumber(job.registry_sync.failed)} verified result(s) could not be saved to the registry
+          {job.registry_sync.last_error?.message ? ` (${job.registry_sync.last_error.message})` : ''}. The verification results of this job are safe and complete; use
+          “Retry registry sync” below once the registry is available.
+        </Banner>
+      )}
       {error && <Banner tone="red" icon={AlertTriangle} title="Connection problem">{error.message} Retrying…</Banner>}
 
       {/* Main progress */}
@@ -194,6 +212,8 @@ export default function BulkJobDetail() {
         </p>
       </section>
 
+      <StatusPanel job={job} busy={busy} onRetrySync={() => act('registry-sync', () => api.retryRegistrySync(job.id), 'Failed registry records queued again.')} />
+
       {/* Current batch */}
       {current && isActiveJob(job.status) && (
         <section className="card p-5 sm:p-6">
@@ -207,7 +227,14 @@ export default function BulkJobDetail() {
             <Metric label="Verified" value={current.processed_count} />
             {STATUS_ORDER.map((k) => <Metric key={k} label={STATUS_META[k].label} value={current[`${k}_count`]} tone={STATUS_META[k].text} />)}
           </dl>
-          {current.stage && <p className="mt-3 text-xs text-slate-500">Provider stage: {current.stage}</p>}
+          {(current.stage || current.provider_job_ref) && (
+            <p className="mt-3 text-xs text-slate-500">
+              {current.stage && <>Provider stage: {current.stage}</>}
+              {current.provider_job_ref && <> · Provider job ID <span className="font-mono">{current.provider_job_ref}</span></>}
+              {current.attempt_count > 1 && <> · attempt {current.attempt_count}</>}
+              {current.monitor?.failing && <span className="text-amber-700"> · status checks failing ({current.monitor.category}), retrying</span>}
+            </p>
+          )}
         </section>
       )}
 
@@ -278,7 +305,14 @@ export default function BulkJobDetail() {
                     <td className="td text-right tabular-nums">{formatNumber(b.unknown_count)}</td>
                     <td className="td">
                       <BatchStatusPill status={display} />
-                      {b.error_message && <p className="mt-1 max-w-[220px] text-xs text-red-700" title={b.error_message}>{b.error_message}</p>}
+                      {b.monitor?.failing && <p className="mt-1 max-w-[220px] text-xs text-amber-700">Provider not reporting — retrying</p>}
+                      {b.error_message && (
+                        <p className="mt-1 max-w-[220px] text-xs text-red-700" title={b.error_message}>
+                          {b.error_kind && <span className="font-semibold">{ERROR_KIND_LABEL[b.error_kind] || b.error_kind}: </span>}
+                          {b.error_message}
+                        </p>
+                      )}
+                      {batchProviderNote(b) && <p className="mt-1 max-w-[220px] text-xs text-slate-500">{batchProviderNote(b)}</p>}
                     </td>
                     <td className="td whitespace-nowrap text-xs text-slate-500">{b.started_at ? formatDateTime(b.started_at) : '—'}</td>
                     <td className="td whitespace-nowrap text-xs text-slate-500">
@@ -361,6 +395,14 @@ export default function BulkJobDetail() {
         {isActiveJob(job.status) && <p className="text-sm text-slate-600">The batch that is running now finishes and is saved first, because its verification is already paid for.</p>}
       </Modal>
 
+      <RenameJobModal
+        job={renaming ? job : null}
+        onClose={() => setRenaming(false)}
+        onRenamed={(updated) => {
+          setJob((j) => (j ? { ...j, display_name: updated.display_name } : j));
+          toast.success(`Renamed to “${jobLabel(updated)}”.`);
+        }}
+      />
       {viewBatch && <BatchResultsModal job={job} batch={viewBatch} onClose={() => setViewBatch(null)} />}
     </div>
   );
@@ -416,6 +458,69 @@ function BatchResultsModal({ job, batch, onClose }) {
         </div>
       )}
     </Modal>
+  );
+}
+
+/**
+ * Provider verification and registry synchronisation, reported separately: a job's results can be
+ * complete while their registry copy is still pending or partially failed.
+ */
+function StatusPanel({ job, busy, onRetrySync }) {
+  const sync = job.registry_sync || { status: 'unknown' };
+  const meta = REGISTRY_SYNC_META[sync.status] || REGISTRY_SYNC_META.unknown;
+  const tones = { emerald: 'text-emerald-700', red: 'text-red-700', sky: 'text-sky-700', slate: 'text-slate-600' };
+  const failedBatches = job.batches.filter((b) => b.status === 'failed');
+  const retryable = failedBatches.some((b) => b.can_retry) || job.actions.can_resume;
+  let verification;
+  if (job.provider_status === 'temporarily_unavailable') verification = ['Provider temporarily unavailable', 'text-amber-700'];
+  else if (isActiveJob(job.status)) verification = ['In progress', 'text-indigo-700'];
+  else if (job.status === 'completed' || job.status === 'completed_with_errors') verification = ['Completed', 'text-emerald-700'];
+  else if (job.status === 'failed') verification = ['Stopped (failed)', 'text-red-700'];
+  else if (job.status === 'paused') verification = ['Paused', 'text-amber-700'];
+  else if (job.status === 'cancelled') verification = ['Cancelled', 'text-slate-600'];
+  else verification = ['Not started', 'text-slate-600'];
+
+  return (
+    <section className="card grid gap-6 p-5 sm:p-6 lg:grid-cols-2">
+      <div>
+        <h2 className="text-sm font-semibold text-slate-900">Provider verification</h2>
+        <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
+          <Metric label="Status" value={verification[0]} tone={verification[1]} />
+          <Metric label="Provider" value={`${job.configuration.provider_name}${job.configuration.mode === 'mock' ? ' (mock)' : ''}`} />
+          <Metric label="Current batch" value={job.current_batch ? `${job.current_batch} of ${job.total_batches}` : '—'} />
+          <Metric label="Verified" value={job.counts.verified} />
+          <Metric label="Pending" value={job.progress.remaining} />
+          <Metric label="Failed records" value={job.counts.failed} tone={job.counts.failed ? 'text-red-700' : ''} />
+          <Metric label="Last progress" value={job.last_progress_at ? formatDateTime(job.last_progress_at) : '—'} />
+          <Metric label="Credits used" value={job.credits_used} />
+          <Metric label="Retry available" value={retryable ? 'Yes' : 'No'} />
+        </dl>
+      </div>
+      <div>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-sm font-semibold text-slate-900">Email registry synchronisation</h2>
+          {job.actions.can_retry_registry_sync && (
+            <button className="btn-secondary py-1 text-sm" disabled={!!busy} onClick={onRetrySync}>
+              {busy === 'registry-sync' ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />} Retry registry sync
+            </button>
+          )}
+        </div>
+        <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-4">
+          <Metric label="Status" value={meta.label} tone={tones[meta.tone]} />
+          <Metric label="Synced" value={sync.synced ?? 0} />
+          <Metric label="Pending" value={sync.pending ?? 0} />
+          <Metric label="Failed" value={sync.failed ?? 0} tone={sync.failed ? 'text-red-700' : ''} />
+        </dl>
+        <p className="mt-2 text-xs text-slate-500">{meta.hint}</p>
+        {sync.last_error && sync.status !== 'completed' && (
+          <p className="mt-1 text-xs text-slate-500">
+            Last registry error: {sync.last_error.message}
+            {sync.last_error.http_status ? ` (HTTP ${sync.last_error.http_status})` : ''}
+            {sync.last_error.at ? ` · ${formatDateTime(sync.last_error.at)}` : ''}
+          </p>
+        )}
+      </div>
+    </section>
   );
 }
 

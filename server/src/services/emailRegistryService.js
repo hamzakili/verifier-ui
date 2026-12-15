@@ -21,7 +21,7 @@
  *      registry_validation (422)    422, with Laravel's field errors in `details`
  *      registry_rate_limited (429)  429 after retries
  */
-import { ApiError } from '../errors.js';
+import { ApiError, parseRetryAfter } from '../errors.js';
 import { normalizeEmail } from './registryMapping.js';
 
 export const LOOKUP_MAX = 1000; // LookupEmailVerificationRequest::MAX_EMAILS
@@ -112,7 +112,10 @@ export function createEmailRegistryService({
       }
 
       log(status >= 500 || status === 401 ? 'error' : 'warn', 'registry_request_failed', { method, path, status, attempt, ms });
-      throw toError(status, data);
+      const e = toError(status, data);
+      e.httpStatus = status;
+      if (status === 429 || status === 503) e.retryAfterMs = parseRetryAfter(res.headers.get('retry-after'));
+      throw e;
     }
     throw new ApiError(503, 'registry_unavailable', UNAVAILABLE); // not reached
   }
@@ -214,9 +217,13 @@ export function createEmailRegistryService({
       return { found, missing, invalid };
     },
 
-    /** POST /email-verifications — create, or update the existing record for that email. */
-    async save(payload) {
-      const { status, data } = await request('POST', '/email-verifications', { body: payload });
+    /**
+     * POST /email-verifications — create, or update the existing record for that email (an upsert, so
+     * sending the same result twice never creates a duplicate). options.retry=false: one attempt only
+     * (the durable sync queue does its own back-off and must not multiply requests under a 429).
+     */
+    async save(payload, { retry = true } = {}) {
+      const { status, data } = await request('POST', '/email-verifications', { body: payload, retry });
       return { record: data.data, created: status === 201 };
     },
 

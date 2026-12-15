@@ -12,7 +12,7 @@
  * neverbounceAdapter.js. The API key is only ever placed in outbound request URLs.
  */
 import Papa from 'papaparse';
-import { ApiError } from '../errors.js';
+import { ApiError, requestSentState, parseRetryAfter } from '../errors.js';
 
 /** Flags MillionVerifier actually reports. Others (DNS/MX/SMTP) are "not provided", not "No". */
 export const MILLIONVERIFIER_FLAGS = ['free_email_host', 'role_account'];
@@ -57,8 +57,19 @@ export function millionVerifierError(message) {
   if (m.includes('ip address') || m.includes('blocked')) {
     return new ApiError(403, 'ip_blocked', 'MillionVerifier blocked requests from this server’s IP address.');
   }
+  // Not documented publicly by MillionVerifier: returned for a file that exists (the upload already
+  // returned its file_id) but cannot be checked yet. Transient: keep watching the SAME file; never
+  // re-upload it and never switch provider for it (that would pay twice).
+  if (m.includes('monitor_pending')) {
+    return new ApiError(
+      503,
+      'provider_monitor_pending',
+      `MillionVerifier is not ready to report on this file yet (${String(message).slice(0, 60)}). Status checks continue automatically; the file is not uploaded again.`,
+    );
+  }
   if (m.includes('file_not_found') || m.includes('file not found')) {
-    return new ApiError(404, 'job_not_found', 'MillionVerifier could not find this bulk file.');
+    // Distinct from the engine's own "job_not_found" (an in-memory job lost after a restart).
+    return new ApiError(404, 'provider_job_not_found', 'MillionVerifier could not find this bulk file.');
   }
   if (m.includes('no email')) return new ApiError(400, 'missing_email', 'Please provide an email address.');
   if (m.includes('limit') || m.includes('too many')) {
@@ -115,13 +126,20 @@ export function createMillionVerifierAdapter({ apiKey, apiUrl, bulkApiUrl, fetch
         err.name === 'AbortError'
           ? `MillionVerifier did not respond in time. ${UNAVAILABLE_HINT}`
           : `Could not reach MillionVerifier. ${UNAVAILABLE_HINT}`;
-      throw new ApiError(503, 'provider_unavailable', msg);
+      // Tag whether the request may have reached MillionVerifier (matters for uploads: never blindly re-send).
+      throw Object.assign(new ApiError(503, 'provider_unavailable', msg), {
+        requestSent: requestSentState(err),
+        reason: err.name === 'AbortError' ? 'timeout' : 'network',
+      });
     } finally {
       clearTimeout(timer);
     }
 
     if (res.status === 429) {
-      throw new ApiError(429, 'rate_limited', 'MillionVerifier rate limit reached. Please wait a moment and retry.');
+      throw Object.assign(new ApiError(429, 'rate_limited', 'MillionVerifier rate limit reached. Please wait a moment and retry.'), {
+        retryAfterMs: parseRetryAfter(res.headers.get('retry-after')),
+        httpStatus: 429,
+      });
     }
 
     const contentType = res.headers.get('content-type') || '';
@@ -135,16 +153,26 @@ export function createMillionVerifierAdapter({ apiKey, apiUrl, bulkApiUrl, fetch
     }
 
     if (data && typeof data === 'object' && !Array.isArray(data) && data.error) {
-      throw millionVerifierError(data.error);
+      throw Object.assign(millionVerifierError(data.error), { httpStatus: res.status });
     }
     if (res.status >= 500) {
-      throw new ApiError(503, 'provider_unavailable', `MillionVerifier returned HTTP ${res.status}. ${UNAVAILABLE_HINT}`);
+      throw Object.assign(new ApiError(503, 'provider_unavailable', `MillionVerifier returned HTTP ${res.status}. ${UNAVAILABLE_HINT}`), {
+        httpStatus: res.status,
+        reason: 'http_5xx',
+        retryAfterMs: parseRetryAfter(res.headers.get('retry-after')),
+        // A gateway error/timeout in front of MillionVerifier does not prove the request was not processed.
+        ...(res.status === 502 || res.status === 504 ? { requestSent: 'unknown' } : {}),
+      });
     }
-    if (!res.ok) throw new ApiError(502, 'upstream_error', `MillionVerifier returned HTTP ${res.status}.`);
+    if (!res.ok) throw Object.assign(new ApiError(502, 'upstream_error', `MillionVerifier returned HTTP ${res.status}.`), { httpStatus: res.status });
 
     if (expect === 'json') {
       if (!data || typeof data !== 'object') {
-        throw new ApiError(502, 'upstream_error', 'MillionVerifier returned an unexpected (non-JSON) response.');
+        // Malformed but answered: the request DID reach MillionVerifier.
+        throw Object.assign(new ApiError(502, 'upstream_error', 'MillionVerifier returned an unexpected (non-JSON) response.'), {
+          httpStatus: res.status,
+          requestSent: 'unknown',
+        });
       }
       return data;
     }
@@ -213,7 +241,10 @@ export function createMillionVerifierAdapter({ apiKey, apiUrl, bulkApiUrl, fetch
       const form = new FormData();
       form.append('file_contents', new Blob([csv], { type: 'text/csv' }), safeFilename(filename));
       const d = await call(bulkUrl('upload'), { method: 'POST', body: form, timeoutMs: BULK_TRANSFER_TIMEOUT_MS });
-      if (!d.file_id) throw new ApiError(502, 'upstream_error', 'MillionVerifier did not return a file id for the upload.');
+      if (!d.file_id) {
+        // HTTP 2xx without an id: the file may exist at MillionVerifier, so this must not be re-uploaded blindly.
+        throw Object.assign(new ApiError(502, 'upstream_error', 'MillionVerifier did not return a file id for the upload.'), { requestSent: 'unknown' });
+      }
       return String(d.file_id);
     },
 

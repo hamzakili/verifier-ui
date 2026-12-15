@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFolderTree, filterFolderTree, batchDisplayStatus, isActiveJob, formatBytes, formatDuration, JOB_STATUS_META, BATCH_STATUS_META } from './bulkJobs.js';
+import { buildFolderTree, filterFolderTree, batchDisplayStatus, isActiveJob, formatBytes, formatDuration, JOB_STATUS_META, BATCH_STATUS_META, batchProviderNote, REGISTRY_SYNC_META, jobLabel, folderLabel, validateJobName } from './bulkJobs.js';
 
 const folders = [
   { id: 'c', folder_name: 'Client B', parent_folder_id: 'a' },
@@ -45,4 +45,27 @@ test('formatting', () => {
   assert.equal(formatBytes(2048), '2.0 KB');
   assert.equal(formatDuration(65_000), '1m 5s');
   assert.equal(formatDuration(null), '—');
+});
+
+test('batchProviderNote says what Retry will do with the provider job', () => {
+  assert.match(batchProviderNote({ submission_state: 'provider_failed', provider_job_ref: 'F1', status: 'failed' }), /submits the batch again/);
+  assert.match(batchProviderNote({ submission_state: 'submitted', provider_job_ref: 'F1', status: 'failed' }), /re-attaches/);
+  assert.match(batchProviderNote({ submission_state: 'submitting', provider_job_ref: null, status: 'failed' }), /not confirmed/);
+  assert.equal(batchProviderNote({ submission_state: null, provider_job_ref: null, status: 'completed' }), null);
+  for (const s of ['disabled', 'pending', 'partially_failed', 'completed', 'waiting', 'nothing_to_sync']) assert.ok(REGISTRY_SYNC_META[s]?.label, s);
+});
+
+test('jobLabel / folderLabel show the display name and fall back for older responses', () => {
+  assert.equal(jobLabel({ display_name: 'Customer Leads – December 14', job_name: 'customer_leads_December_14_2026' }), 'Customer Leads – December 14');
+  assert.equal(jobLabel({ job_name: 'customer_leads_December_14_2026' }), 'customer_leads_December_14_2026');
+  assert.equal(folderLabel({ folder_name: 'Job_20261214_001', display_name: 'Customer Leads – December 14' }), 'Customer Leads – December 14');
+  assert.equal(folderLabel({ folder_name: 'Clients' }), 'Clients');
+});
+
+test('validateJobName rejects empty and over-long names', () => {
+  assert.equal(validateJobName('  Marketing Contacts  '), null);
+  assert.match(validateJobName('   '), /Enter a name/);
+  assert.match(validateJobName(''), /Enter a name/);
+  assert.match(validateJobName('x'.repeat(121)), /at most 120/);
+  assert.equal(validateJobName('x'.repeat(120)), null);
 });

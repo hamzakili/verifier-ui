@@ -258,14 +258,32 @@ test('bulk: lookups are chunked to the registry limit of 1000 emails', async () 
   assert.deepEqual([p.body.total, p.body.reusable, p.body.toVerify], [1500, 0, 1500]);
 });
 
-test('bulk: overlapping imports never send the same email to the provider twice', async () => {
+test('bulk: overlapping jobs are independent — the same email in two running jobs is verified by each, nobody waits', async () => {
   const [one, two] = await Promise.all([
     runBulk(A, ['x1@corp.com', 'shared@corp.com']),
     runBulk(A, ['shared@corp.com', 'x2@corp.com']),
   ]);
-  const uploaded = calls.mvUploads.flat();
-  assert.equal(uploaded.filter((e) => e === 'shared@corp.com').length, 1);
-  for (const r of [one, two]) assert.equal(r.results.results.find((x) => x.email === 'shared@corp.com').result, 'valid');
+  assert.notEqual(one.created.jobId, two.created.jobId);
+  for (const r of [one, two]) {
+    assert.equal(r.created.pendingElsewhere, 0); // never parked behind another job
+    assert.equal(r.created.toVerify, 2);
+    const shared = r.results.results.find((x) => x.email === 'shared@corp.com');
+    assert.deepEqual([shared.result, shared.cached], ['valid', false]); // its own provider result
+    assert.equal(r.results.creditsUsed, 2);
+  }
+  // Each job uploaded its own list (separate provider jobs).
+  assert.equal(calls.mvUploads.length, 2);
+  assert.equal(calls.mvUploads.flat().filter((e) => e === 'shared@corp.com').length, 2);
+});
+
+test('bulk: the legacy endpoint still returns the same job for an identical list re-submitted while it runs', async () => {
+  const emails = ['dbl1@corp.com', 'dbl2@corp.com'];
+  const a = await A.post('/verify/bulk', { emails, filename: 'x.csv' });
+  const b = await A.post('/verify/bulk', { emails: [...emails].reverse(), filename: 'x.csv' }); // double click
+  assert.equal(a.status, 201);
+  assert.equal(b.body.duplicate, true);
+  assert.equal(b.body.jobId, a.body.jobId);
+  assert.equal(calls.mvUploads.length, 1);
 });
 
 test('bulk: a just-verified result is reused even before its save reaches the registry', async () => {

@@ -8,7 +8,8 @@
   "scripts": {
     "dev": "node --disable-warning=ExperimentalWarning --watch src/index.js",
     "start": "node --disable-warning=ExperimentalWarning src/index.js",
-    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\""
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/**/*.test.js\"",
+    "backup:db": "node --disable-warning=ExperimentalWarning scripts/backup-db.mjs"
   },
   "engines": {
     "node": ">=22.13"

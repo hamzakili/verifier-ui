@@ -6,6 +6,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { ApiError } from '../errors.js';
+import { jobDisplayName } from './naming.js';
 
 const MAX_DEPTH = 8;
 const INVALID_CHARS = /[\u0000-\u001f\u007f\\/:*?"<>|]/;
@@ -58,7 +59,18 @@ export function createFolderService(db) {
     return d;
   }
 
+  /** The job that writes to a job folder (owner-scoped), for its user-facing label. */
+  function jobOf(ownerId, f) {
+    if (!f.is_job_folder) return null;
+    return db.get(
+      'SELECT id, job_name, display_name, source_filename, created_at, status FROM bulk_verification_jobs WHERE job_folder_id = ? AND owner_id = ?',
+      f.id,
+      ownerId,
+    ) || null;
+  }
+
   function view(ownerId, f) {
+    const job = jobOf(ownerId, f);
     const counts = db.get(
       `SELECT (SELECT COUNT(*) FROM verification_folders c WHERE c.parent_folder_id = ?) AS subfolders,
               (SELECT COUNT(*) FROM verification_files v WHERE v.folder_id = ?) AS files`,
@@ -67,7 +79,10 @@ export function createFolderService(db) {
     );
     return {
       id: f.id,
-      folder_name: f.folder_name,
+      folder_name: f.folder_name, // internal identity of a job folder (Job_YYYYMMDD_NNN); never renamed
+      // User-facing label: the job's display name for job folders, otherwise the folder name.
+      display_name: job ? jobDisplayName(job) : f.folder_name,
+      job_id: job ? job.id : null,
       description: f.description,
       parent_folder_id: f.parent_folder_id,
       is_job_folder: Boolean(f.is_job_folder),
@@ -136,11 +151,13 @@ export function createFolderService(db) {
       const breadcrumb = [];
       let cur = f;
       for (let i = 0; cur && i < MAX_DEPTH + 2; i++) {
-        breadcrumb.unshift({ id: cur.id, folder_name: cur.folder_name });
+        const j = jobOf(ownerId, cur);
+        breadcrumb.unshift({ id: cur.id, folder_name: cur.folder_name, display_name: j ? jobDisplayName(j) : cur.folder_name });
         cur = cur.parent_folder_id ? find(ownerId, cur.parent_folder_id) : null;
       }
-      const job = f.is_job_folder ? db.get('SELECT id, job_name, status FROM bulk_verification_jobs WHERE job_folder_id = ? AND owner_id = ?', f.id, ownerId) : null;
-      return { folder: view(ownerId, f), subfolders: children.map((c) => view(ownerId, c)), files, breadcrumb, job: job || null };
+      const j = jobOf(ownerId, f);
+      const job = j ? { id: j.id, job_name: j.job_name, display_name: jobDisplayName(j), status: j.status } : null;
+      return { folder: view(ownerId, f), subfolders: children.map((c) => view(ownerId, c)), files, breadcrumb, job };
     },
 
     /** Only empty folders that no job writes to can be deleted (results are never deleted implicitly). */

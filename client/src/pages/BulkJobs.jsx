@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Plus, Layers, CheckCircle2, Loader2, PauseCircle, XCircle, Search, Download, ChevronLeft, ChevronRight, ArrowRight } from 'lucide-react';
 import { api, downloadFromApi, downloadPaths } from '../lib/api';
 import { useToast } from '../context/ToastContext';
-import { isActiveJob } from '../lib/bulkJobs';
+import { isActiveJob, jobLabel } from '../lib/bulkJobs';
 import { formatDateTime, formatNumber } from '../lib/format';
 import KpiCard from '../components/KpiCard';
 import EmptyState from '../components/EmptyState';
@@ -139,31 +139,35 @@ export default function BulkJobs() {
                     ))
                   : data.jobs.map((j) => (
                       <tr key={j.id} className="hover:bg-slate-50/60">
-                        <td className="td max-w-[220px]"><Link to={`/bulk-jobs/${j.id}`} className="block truncate font-medium text-indigo-700 hover:underline">{j.job_name}</Link></td>
+                        <td className="td max-w-[220px]"><Link to={`/bulk-jobs/${j.id}`} className="block truncate font-medium text-indigo-700 hover:underline" title={jobLabel(j)}>{jobLabel(j)}</Link></td>
                         <td className="td max-w-[180px] truncate" title={j.source_filename}>{j.source_filename}</td>
                         <td className="td text-right tabular-nums">{formatNumber(j.total_eligible)}</td>
                         <td className="td">
                           <div className="flex items-center gap-2">
-                            <ProgressBar percent={j.progress.percent} tone={toneFor(j.status)} size="sm" label={`${j.job_name} progress`} />
+                            <ProgressBar percent={j.progress.percent} tone={toneFor(j.status)} size="sm" label={`${jobLabel(j)} progress`} />
                             <span className="w-11 text-right text-xs tabular-nums text-slate-600">{Math.floor(j.progress.percent)}%</span>
                           </div>
                         </td>
                         <td className="td whitespace-nowrap tabular-nums">{j.completed_batches}/{j.total_batches}</td>
                         <td className="td max-w-[200px] truncate text-slate-600" title={j.destination_folder?.path}>{j.destination_folder?.folder_name ?? '—'}</td>
-                        <td className="td"><JobStatusPill status={j.status} /></td>
+                        <td className="td">
+                          <JobStatusPill status={j.status} />
+                          {j.provider_issue && isActiveJob(j.status) && <p className="mt-1 text-xs text-amber-700">Provider not reporting — retrying</p>}
+                          {j.registry_sync?.status === 'partially_failed' && <p className="mt-1 text-xs text-red-700">Registry sync: {formatNumber(j.registry_sync.failed)} failed</p>}
+                        </td>
                         <td className="td whitespace-nowrap text-slate-500">{formatDateTime(j.created_at)}</td>
                         <td className="td whitespace-nowrap text-right">
                           {j.files.some((f) => f.kind === 'all_results') && (
                             <button
                               className="btn-ghost px-2 py-1"
                               title="Download complete results"
-                              aria-label={`Download results of ${j.job_name}`}
+                              aria-label={`Download results of ${jobLabel(j)}`}
                               onClick={() => downloadFromApi(downloadPaths.job(j.id)).catch((e) => toast.error(e.message))}
                             >
                               <Download className="h-4 w-4" />
                             </button>
                           )}
-                          <Link to={`/bulk-jobs/${j.id}`} className="btn-ghost px-2 py-1" aria-label={`Open ${j.job_name}`}><ArrowRight className="h-4 w-4" /></Link>
+                          <Link to={`/bulk-jobs/${j.id}`} className="btn-ghost px-2 py-1" aria-label={`Open ${jobLabel(j)}`}><ArrowRight className="h-4 w-4" /></Link>
                         </td>
                       </tr>
                     ))}

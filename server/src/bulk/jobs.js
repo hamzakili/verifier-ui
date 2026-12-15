@@ -17,6 +17,7 @@ import { ApiError } from '../errors.js';
 import {
   BATCH_SIZES, DEFAULT_BATCH_SIZE, MAX_LEADS, batchPlans, classifyRows, detectEmailColumn, parseLeadsCsv, planBatches, safeFilename,
 } from './importer.js';
+import { MAX_DISPLAY_NAME, cleanDisplayName, displayNameFor, jobDisplayName } from './naming.js';
 
 export const JOB_STATUSES = ['draft', 'queued', 'processing', 'pausing', 'paused', 'completed', 'completed_with_errors', 'failed', 'cancelling', 'cancelled'];
 export const ACTIVE_STATUSES = ['queued', 'processing', 'pausing', 'cancelling'];
@@ -39,7 +40,10 @@ function cleanJobName(raw) {
   return s;
 }
 
-export function createJobService({ db, folders, providers, resolveMode, registryEnabled = false, logger = console }) {
+/**
+ * registrySync: { jobStats(jobId), retry(jobId) -> number } over registry_sync_queue (null: disabled).
+ */
+export function createJobService({ db, folders, providers, resolveMode, registryEnabled = false, registrySync = null, logger = console }) {
   let runner = null; // attached by the runner (it needs this service too)
 
   // ------------------------------------------------------------------ imports
@@ -61,6 +65,8 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       default_batch_size: DEFAULT_BATCH_SIZE,
       expires_at: imp.expires_at,
       job_id: imp.job_id,
+      // What the job will be called when no name is typed (custom name > file name > dated fallback).
+      suggested_display_name: displayNameFor({ sourceFilename: imp.source_filename }),
     };
     if (!emailColumn) {
       return { ...base, email_column_required: true, summary: null, batch_plans: null, preview: rows.map((data, i) => ({ row_number: i + 1, data })) };
@@ -112,10 +118,17 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       reused_count: b.reused_count,
       status: b.status,
       stage: inFlight?.stage ?? null,
+      // Set while status checks of this batch's provider job are failing transiently (still being retried).
+      monitor: inFlight?.monitor ?? null,
+      last_progress_at: inFlight?.progressAt ?? null,
       retry_count: b.retry_count,
+      attempt_count: b.attempt_count,
       error_kind: b.error_kind,
       error_message: b.error_message,
       provider: b.provider,
+      provider_job_ref: b.provider_job_ref ?? null, // the provider's own job / file id (to find it in the provider dashboard)
+      submission_state: b.submission_state ?? null,
+      credits_used: b.credits_used ?? 0,
       started_at: b.started_at,
       completed_at: b.completed_at,
       duration_ms: b.duration_ms,
@@ -143,10 +156,15 @@ export function createJobService({ db, folders, providers, resolveMode, registry
     const files = db.all("SELECT * FROM verification_files WHERE job_id = ? AND kind != 'batch' ORDER BY kind", job.id).map(fileView);
     const status = job.status;
     const percent = job.total_eligible ? Math.min(100, Math.floor((processed / job.total_eligible) * 1000) / 10) : 0;
+    const registry = registryView(job, conf);
+    // Last time verification moved forward: a batch finished, or the provider reported more processed records.
+    const progressTimes = [...batches.map((b) => b.completed_at), ...views.map((b) => b.last_progress_at)].filter(Boolean).sort();
+    const providerIssue = views.find((b) => b.monitor?.failing)?.monitor ?? null;
 
     return {
       id: job.id,
-      job_name: job.job_name,
+      job_name: job.job_name, // internal: used in export / download file names; never changed by a rename
+      display_name: jobDisplayName(job), // what people see; renamable
       source_filename: job.source_filename,
       status,
       email_column: job.email_column,
@@ -179,10 +197,16 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       pause_requested: Boolean(job.pause_requested),
       cancel_requested: Boolean(job.cancel_requested),
       error_message: job.error_message,
+      credits_used: job.credits_used ?? 0, // provider-reported credits spent by THIS job
       created_at: job.created_at,
       started_at: job.started_at,
       completed_at: job.completed_at,
       updated_at: job.updated_at,
+      last_progress_at: progressTimes.length ? progressTimes[progressTimes.length - 1] : job.started_at,
+      // Provider verification vs. registry synchronisation are reported separately.
+      provider_status: providerIssue ? 'temporarily_unavailable' : status === 'processing' || status === 'pausing' || status === 'cancelling' ? 'in_progress' : null,
+      provider_issue: providerIssue,
+      registry_sync: registry,
       files,
       actions: {
         can_start: status === 'draft',
@@ -190,6 +214,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         can_resume: ['paused', 'pausing', 'failed'].includes(status),
         can_cancel: ['draft', 'queued', 'processing', 'pausing', 'paused', 'failed'].includes(status),
         can_download: files.some((f) => f.kind === 'all_results') || views.some((b) => b.output_file),
+        can_retry_registry_sync: registry.failed > 0,
       },
       ...(withBatches ? { batches: views } : {}),
     };
@@ -205,6 +230,37 @@ export function createJobService({ db, folders, providers, resolveMode, registry
     const b = typeof batchId === 'string' ? db.get('SELECT * FROM bulk_verification_batches WHERE id = ? AND job_id = ?', batchId, job.id) : null;
     if (!b) throw new ApiError(404, 'batch_not_found', 'Batch not found.');
     return b;
+  }
+
+  /**
+   * A user retry is the explicit decision to submit again a batch whose earlier upload was never
+   * confirmed by the provider, or whose provider job the provider reported as cancelled / failed /
+   * unknown (it can never deliver results). Any other batch that HAS a provider job reference keeps
+   * it and is re-attached (e.g. a MillionVerifier file paused for credits, or a monitoring timeout).
+   */
+  function clearUnconfirmedSubmission(batchId) {
+    db.run("UPDATE bulk_verification_batches SET submission_state = NULL, updated_at = ? WHERE id = ? AND submission_state = 'submitting' AND provider_job_ref IS NULL", now(), batchId);
+    const dead = db.get("SELECT provider_job_ref FROM bulk_verification_batches WHERE id = ? AND submission_state IN ('provider_failed','provider_lost')", batchId);
+    if (dead) {
+      db.run('UPDATE bulk_verification_batches SET provider_job_ref = NULL, engine_job_id = NULL, submission_state = NULL, updated_at = ? WHERE id = ?', now(), batchId);
+      logger.warn?.(`[bulk] ${JSON.stringify({ ts: now(), event: 'dead_provider_job_released', batch_id: batchId, provider_job_ref: dead.provider_job_ref })}`);
+    }
+  }
+
+  /** Registry synchronisation state of a job, for the job page and list. */
+  function registryView(job, conf) {
+    if (!conf.registry) return { status: 'disabled', pending: 0, synced: 0, failed: 0, total: 0, last_synced_at: null, last_error: null };
+    const s = registrySync?.jobStats(job.id);
+    if (!s) return { status: 'unknown', pending: 0, synced: 0, failed: 0, total: 0, last_synced_at: null, last_error: null };
+    let status;
+    if (s.failed > 0) status = 'partially_failed';
+    else if (s.pending > 0) status = 'pending';
+    else if (s.synced > 0) status = 'completed';
+    else status = ACTIVE_STATUSES.includes(job.status) ? 'waiting' : 'nothing_to_sync'; // e.g. every email reused from the registry
+    return {
+      status, pending: s.pending, synced: s.synced, failed: s.failed, total: s.total, last_synced_at: s.lastSyncedAt,
+      last_error: s.lastError ? { code: s.lastError.code, http_status: s.lastError.http_status, message: s.lastError.message, at: s.lastError.at } : null,
+    };
   }
 
   /** Recompute job + batch counters from the leads (cheap at <= 1,000 leads; one source of truth). */
@@ -227,7 +283,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       );
       const s = db.get(
         `SELECT SUM(verified_count) v, SUM(failed_count) f, SUM(valid_count) va, SUM(invalid_count) iv, SUM(disposable_count) d,
-                SUM(catchall_count) c, SUM(unknown_count) u, SUM(reused_count) r,
+                SUM(catchall_count) c, SUM(unknown_count) u, SUM(reused_count) r, SUM(credits_used) cr,
                 SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) cb, SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) fb
            FROM bulk_verification_batches WHERE job_id = ?`,
         jobId,
@@ -236,9 +292,9 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       const processed = (s.v || 0) + (s.f || 0);
       db.run(
         `UPDATE bulk_verification_jobs SET verified_count = ?, failed_count = ?, valid_count = ?, invalid_count = ?, disposable_count = ?,
-           catchall_count = ?, unknown_count = ?, reused_count = ?, completed_batches = ?, failed_batches = ?, progress_percentage = ?, updated_at = ?
+           catchall_count = ?, unknown_count = ?, reused_count = ?, credits_used = ?, completed_batches = ?, failed_batches = ?, progress_percentage = ?, updated_at = ?
          WHERE id = ?`,
-        s.v || 0, s.f || 0, s.va || 0, s.iv || 0, s.d || 0, s.c || 0, s.u || 0, s.r || 0, s.cb || 0, s.fb || 0,
+        s.v || 0, s.f || 0, s.va || 0, s.iv || 0, s.d || 0, s.c || 0, s.u || 0, s.r || 0, s.cr || 0, s.cb || 0, s.fb || 0,
         job.total_eligible ? Math.round((processed / job.total_eligible) * 1000) / 10 : 0, t, jobId,
       );
     });
@@ -332,7 +388,9 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         throw new ApiError(422, 'no_eligible_leads', 'No row in this file has a valid email address, so there is nothing to verify.');
       }
       const plan = planBatches(summary.eligible, batchSize);
-      const jobName = cleanJobName(body.job_name) || defaultJobName(imp.source_filename);
+      const customName = cleanJobName(body.job_name);
+      const jobName = customName || defaultJobName(imp.source_filename);
+      const displayName = displayNameFor({ customName: cleanJobName(body.display_name) || customName, sourceFilename: imp.source_filename });
       const startNow = body.start !== false;
       const columns = JSON.parse(imp.columns_json);
 
@@ -341,11 +399,11 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       db.tx(() => {
         const jobFolder = folders.createJobFolder(ownerId, dest.id);
         db.run(
-          `INSERT INTO bulk_verification_jobs (id, owner_id, import_id, client_request_id, job_name, source_filename, destination_folder_id, job_folder_id,
+          `INSERT INTO bulk_verification_jobs (id, owner_id, import_id, client_request_id, job_name, display_name, source_filename, destination_folder_id, job_folder_id,
              email_column, columns_json, total_imported, total_eligible, total_duplicates, total_empty, total_invalid_format, batch_size, total_batches,
              status, configuration_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          jobId, ownerId, imp.id, clientRequestId, jobName, imp.source_filename, dest.id, jobFolder.id, emailColumn, JSON.stringify(columns),
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          jobId, ownerId, imp.id, clientRequestId, jobName, displayName, imp.source_filename, dest.id, jobFolder.id, emailColumn, JSON.stringify(columns),
           summary.total_imported, summary.eligible, summary.duplicates, summary.empty, summary.invalid_format, plan.batch_size, plan.total_batches,
           startNow ? 'queued' : 'draft',
           JSON.stringify({ provider, mode, registry: registryEnabled && mode === 'live', requested_batch_size: batchSize }),
@@ -389,9 +447,9 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         params.push(...statuses);
       }
       if (q.search) {
-        where.push("(job_name LIKE ? ESCAPE '!' OR source_filename LIKE ? ESCAPE '!')");
+        where.push("(display_name LIKE ? ESCAPE '!' OR job_name LIKE ? ESCAPE '!' OR source_filename LIKE ? ESCAPE '!')");
         const s = `%${String(q.search).slice(0, 100).replace(/[!%_]/g, (c) => `!${c}`)}%`;
-        params.push(s, s);
+        params.push(s, s, s);
       }
       for (const [k, op] of [['from', '>='], ['to', '<=']]) {
         if (!q[k]) continue;
@@ -400,7 +458,8 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         where.push(`created_at ${op} ?`);
         params.push(new Date(k === 'to' && /^\d{4}-\d{2}-\d{2}$/.test(q[k]) ? d + 86_399_999 : d).toISOString());
       }
-      const sortCols = { created_at: 'created_at', job_name: 'lower(job_name)', status: 'status', total_eligible: 'total_eligible', progress: 'progress_percentage' };
+      const byName = 'lower(COALESCE(display_name, job_name))';
+      const sortCols = { created_at: 'created_at', job_name: byName, display_name: byName, status: 'status', total_eligible: 'total_eligible', progress: 'progress_percentage' };
       const sort = sortCols[q.sort] || 'created_at';
       const dir = q.direction === 'asc' ? 'ASC' : 'DESC';
       const limit = Math.min(100, Math.max(1, Number.parseInt(q.limit, 10) || 20));
@@ -495,6 +554,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
           if (b.retry_count >= MAX_BATCH_RETRIES) throw new ApiError(409, 'retry_limit_reached', `Batch ${b.batch_number} has been retried ${MAX_BATCH_RETRIES} times; it cannot be retried again.`);
           db.run("UPDATE bulk_verification_job_leads SET processing_status = 'pending', error_message = NULL, updated_at = ? WHERE batch_id = ? AND processing_status = 'failed'", now(), b.id);
           db.run("UPDATE bulk_verification_batches SET status = 'retrying', retry_count = retry_count + 1, error_kind = NULL, error_message = NULL, updated_at = ? WHERE id = ?", now(), b.id);
+          clearUnconfirmedSubmission(b.id);
         }
         db.run(
           "UPDATE bulk_verification_jobs SET status = 'queued', pause_requested = 0, error_message = NULL, retry_count = retry_count + ?, updated_at = ? WHERE id = ?",
@@ -532,6 +592,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         const t = now();
         db.run("UPDATE bulk_verification_job_leads SET processing_status = 'pending', error_message = NULL, updated_at = ? WHERE batch_id = ? AND processing_status = 'failed'", t, b.id);
         db.run("UPDATE bulk_verification_batches SET status = 'retrying', retry_count = retry_count + 1, error_kind = NULL, error_message = NULL, completed_at = NULL, updated_at = ? WHERE id = ?", t, b.id);
+        clearUnconfirmedSubmission(b.id);
         if (!ACTIVE_STATUSES.includes(job.status)) {
           db.run(
             "UPDATE bulk_verification_jobs SET status = 'queued', pause_requested = 0, error_message = NULL, completed_at = NULL, retry_count = retry_count + 1, updated_at = ? WHERE id = ?",
@@ -542,6 +603,34 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       refreshCounters(job.id);
       runner?.enqueue(job.id);
       return jobView(requireJob(ownerId, jobId), { withBatches: true });
+    },
+
+    /**
+     * Rename: changes ONLY the user-facing display_name. The job id, job_name (export / download file
+     * names), job folder, batches, results, counts and credits are untouched, and the job may be in any
+     * status (the runner never reads display_name).
+     */
+    rename(ownerId, jobId, body = {}) {
+      const job = requireJob(ownerId, jobId);
+      const name = cleanDisplayName(body?.display_name);
+      if (!name) throw new ApiError(422, 'invalid_display_name', 'Enter a name for this job.', { display_name: ['Enter a name.'] });
+      if (name.length > MAX_DISPLAY_NAME) {
+        throw new ApiError(422, 'invalid_display_name', `Job names can be at most ${MAX_DISPLAY_NAME} characters.`, { display_name: [`At most ${MAX_DISPLAY_NAME} characters.`] });
+      }
+      db.run('UPDATE bulk_verification_jobs SET display_name = ? WHERE id = ? AND owner_id = ?', name, job.id, ownerId);
+      logger.info?.(`[bulk] job ${job.id} renamed`);
+      return jobView(requireJob(ownerId, jobId), { withBatches: true });
+    },
+
+    /**
+     * Manual retry of this job's registry saves that were given up on. Only those records are sent
+     * again; verification results are untouched and nothing is sent to the provider.
+     */
+    retryRegistrySync(ownerId, jobId) {
+      const job = requireJob(ownerId, jobId);
+      if (!registrySync?.retry) throw new ApiError(409, 'registry_not_configured', 'The email registry is not configured on the server.');
+      const requeued = registrySync.retry(job.id);
+      return { requeued, job: jobView(requireJob(ownerId, jobId), { withBatches: true }) };
     },
 
     /** File record for a download, after ownership checks. */

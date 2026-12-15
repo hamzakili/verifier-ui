@@ -4,7 +4,7 @@
  *
  * The secret key lives only here (server-side) and is never sent to the browser.
  */
-import { ApiError, fromNeverBounce } from './errors.js';
+import { ApiError, fromNeverBounce, requestSentState, parseRetryAfter } from './errors.js';
 
 const BASE_URL = 'https://api.neverbounce.com/v4.2';
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -31,23 +31,34 @@ export function createNeverBounceClient(apiKey) {
       res = await fetch(url, { ...init, signal: controller.signal });
     } catch (err) {
       const msg = err.name === 'AbortError' ? 'NeverBounce request timed out.' : 'Could not reach NeverBounce.';
-      throw new ApiError(504, 'network_error', msg);
+      // Tag whether the request may have reached NeverBounce (matters for jobs/create: never blindly re-send).
+      throw Object.assign(new ApiError(504, 'network_error', msg), {
+        requestSent: requestSentState(err),
+        reason: err.name === 'AbortError' ? 'timeout' : 'network',
+      });
     } finally {
       clearTimeout(timer);
     }
 
     if (res.status === 429) {
-      throw new ApiError(429, 'rate_limited', 'NeverBounce rate limit reached. Please wait a moment and retry.');
+      throw Object.assign(new ApiError(429, 'rate_limited', 'NeverBounce rate limit reached. Please wait a moment and retry.'), {
+        retryAfterMs: parseRetryAfter(res.headers.get('retry-after')),
+        httpStatus: 429,
+      });
     }
 
     let data;
     try {
       data = await res.json();
     } catch {
-      throw new ApiError(502, 'upstream_error', `NeverBounce returned a non-JSON response (HTTP ${res.status}).`);
+      // Answered, but not with JSON (e.g. a proxy error page): it may have been processed.
+      throw Object.assign(new ApiError(502, 'upstream_error', `NeverBounce returned a non-JSON response (HTTP ${res.status}).`), {
+        httpStatus: res.status,
+        requestSent: 'unknown',
+      });
     }
 
-    if (data.status !== 'success') throw fromNeverBounce(data);
+    if (data.status !== 'success') throw Object.assign(fromNeverBounce(data), { httpStatus: res.status });
     return data;
   }
 

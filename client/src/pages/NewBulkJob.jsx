@@ -164,8 +164,9 @@ export default function NewBulkJob() {
               maxLength={120}
               value={jobName}
               onChange={(e) => setJobName(e.target.value)}
-              placeholder={`Automatic, e.g. ${(imp?.source_filename || 'Leads').replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9]+/g, '_')}_${new Date().toLocaleString('en-US', { month: 'long' })}_${new Date().getDate()}_${new Date().getFullYear()}`}
+              placeholder={imp?.suggested_display_name ? `Automatic: ${imp.suggested_display_name}` : 'Automatic, from the file name'}
             />
+            <p className="mt-1 text-xs text-slate-500">Leave empty to name the job after the uploaded file. You can rename it later.</p>
           </div>
         </section>
       )}
@@ -173,7 +174,7 @@ export default function NewBulkJob() {
         <section className="card p-5 sm:p-6">
           <StepTitle icon={ClipboardCheck} title="Review" text="Check the configuration, then start. Batches run one after another and are saved automatically." />
           <dl className="grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
-            <Row label="Job name" value={jobName.trim() || 'Generated automatically'} />
+            <Row label="Job name" value={jobName.trim() || imp.suggested_display_name || 'Generated automatically'} />
             <Row label="Imported file" value={imp.source_filename} />
             <Row label="Total leads" value={formatNumber(imp.summary.total_imported)} />
             <Row label="Unique leads (eligible)" value={formatNumber(eligible)} />

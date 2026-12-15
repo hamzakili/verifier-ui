@@ -132,6 +132,11 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
     res.json({ success: true, job: jobs.detail(req.ownerId, req.params.id) });
   });
 
+  /** Rename: only { display_name } is accepted; ids, job_name, folders and files never change. */
+  r.patch('/bulk-verification/jobs/:id', (req, res) => {
+    res.json({ success: true, message: 'Job renamed.', job: jobs.rename(req.ownerId, req.params.id, req.body) });
+  });
+
   /** Polled by the job page while the job is active (this app has no websocket/SSE layer). */
   r.get('/bulk-verification/jobs/:id/progress', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -151,6 +156,16 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
   );
   r.post('/bulk-verification/jobs/:id/batches/:batchId/retry', (req, res) => {
     res.json({ success: true, message: 'Batch queued for retry.', job: jobs.retryBatch(req.ownerId, req.params.id, req.params.batchId) });
+  });
+  /** Re-send this job's registry saves that were given up on (verification is not repeated). */
+  r.post('/bulk-verification/jobs/:id/registry-sync/retry', (req, res) => {
+    const { requeued, job } = jobs.retryRegistrySync(req.ownerId, req.params.id);
+    res.json({
+      success: true,
+      message: requeued ? `${requeued} record(s) queued for registry synchronisation again.` : 'There were no failed registry records to retry.',
+      requeued,
+      job,
+    });
   });
 
   r.get(

@@ -26,7 +26,7 @@ async function startApp({ engine = createFakeEngine(), env = {}, dbFile = ':memo
       storageDir: dir,
       resolveOwner: (req) => req.get('x-owner') ?? 'alice',
       logger: quiet,
-      runner: { pollMs: 5, verifyBackoffMs: [20, 20, 20], exportBackoffMs: [5, 5, 5], ...runner },
+      runner: { pollMs: 5, verifyBackoffMs: [20, 20, 20], exportBackoffMs: [5, 5, 5], registryBackoffMs: 20, registryMaxBackoffMs: 40, ...runner },
     },
   });
   const server = await new Promise((r) => {
