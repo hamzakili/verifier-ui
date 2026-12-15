@@ -884,11 +884,9 @@ test('database: migration 3 is additive — an existing database keeps its jobs 
 
 // =============================================================================== files
 
-test('files: 5,000 and 10,000 leads are rejected cleanly (limit 1,000 per import); invalid CSV is rejected', () => {
-  for (const n of [5000, 10000]) {
-    assert.throws(() => parseLeadsCsv(leadsCsv(n), 'big.csv'), (e) => e.code === 'too_many_leads' && e.status === 413 && e.details.total_rows === n);
-  }
-  assert.equal(parseLeadsCsv(leadsCsv(1000), 'ok.csv').rows.length, 1000);
+test('files: 5,000 and 10,000 leads are accepted (limit 10,000 per import); 10,001 and invalid CSV are rejected', () => {
+  for (const n of [1000, 5000, 10000]) assert.equal(parseLeadsCsv(leadsCsv(n), 'ok.csv').rows.length, n);
+  assert.throws(() => parseLeadsCsv(leadsCsv(10001), 'big.csv'), (e) => e.code === 'too_many_leads' && e.status === 413 && e.details.total_rows === 10001);
   assert.throws(() => parseLeadsCsv('email,name\n"a@x.com,unterminated\nb@x.com,ok', 'bad.csv'), (e) => e.code === 'corrupted_file');
 });
 

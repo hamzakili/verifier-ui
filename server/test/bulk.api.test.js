@@ -90,7 +90,7 @@ async function startApp({ engine = createFakeEngine(), env = {}, dbFile = ':memo
 
 // ---------------------------------------------------------------------------- import
 
-test('import: preview, summary, batch plans, 1,001 rejected, manual email column', async () => {
+test('import: preview, summary, batch plans, 10,001 rejected, manual email column', async () => {
   const t = await startApp();
   try {
     const csv = 'Name,Email Address,Company\nAva,ava@x.com,"Acme, Inc."\nAva2,AVA@x.com,Dup\nNo,,Empty\nBad,not-an-email,Bad\nLiam,liam@x.com,Contoso';
@@ -102,10 +102,14 @@ test('import: preview, summary, batch plans, 1,001 rejected, manual email column
     assert.equal(imp.preview[0].data.Company, 'Acme, Inc.');
     assert.deepEqual(imp.batch_plans['500'].batches, [2]);
 
-    const tooMany = await t.api.post('/bulk-verification/import', { filename: 'big.csv', content: leadsCsv(1001) });
+    const maximum = await t.api.post('/bulk-verification/import', { filename: 'maximum.csv', content: leadsCsv(10000) });
+    assert.equal(maximum.status, 201);
+    assert.equal(maximum.body.import.summary.total_imported, 10000);
+
+    const tooMany = await t.api.post('/bulk-verification/import', { filename: 'big.csv', content: leadsCsv(10001) });
     assert.equal(tooMany.status, 413);
     assert.equal(tooMany.body.error.code, 'too_many_leads');
-    assert.match(tooMany.body.error.message, /at most 1,000/);
+    assert.match(tooMany.body.error.message, /at most 10,000/);
 
     const xlsx = await t.api.post('/bulk-verification/import', { filename: 'leads.xlsx', content: 'x' });
     assert.equal(xlsx.status, 415);
@@ -154,7 +158,7 @@ test('folders: create, nest, validate, list, delete only when empty', async () =
 
 // ---------------------------------------------------------------------------- happy path
 
-test('1,000 leads / batch 500: sequential batches, auto-saved before the next starts, summary, downloads', async () => {
+test('10,000 leads / batch 500: 20 sequential batches, auto-saved before the next starts, summary, downloads', async () => {
   const engine = createFakeEngine({ polls: 3 });
   const t = await startApp({ engine });
   const violations = [];
@@ -169,9 +173,9 @@ test('1,000 leads / batch 500: sequential batches, auto-saved before the next st
     if (running.length) violations.push('two batches in flight');
   };
   try {
-    const job = await t.newJob({ n: 1000, batch: 500 });
-    assert.equal(job.total_batches, 2);
-    assert.deepEqual(job.batches.map((b) => b.total_emails), [500, 500]);
+    const job = await t.newJob({ n: 10000, batch: 500 });
+    assert.equal(job.total_batches, 20);
+    assert.deepEqual(job.batches.map((b) => b.total_emails), Array(20).fill(500));
     assert.match(job.job_name, /^Campaign_Leads_[A-Z][a-z]+_\d+_\d{4}$/);
     assert.match(job.job_folder.folder_name, /^Job_\d{8}_001$/);
 
@@ -179,17 +183,20 @@ test('1,000 leads / batch 500: sequential batches, auto-saved before the next st
     assert.deepEqual(violations, []);
     assert.equal(final.status, 'completed');
     assert.equal(final.progress.percent, 100);
-    assert.equal(final.progress.processed, 1000);
-    assert.equal(final.completed_batches, 2);
-    assert.equal(final.counts.verified, 1000);
-    assert.equal(final.counts.valid, 1000);
+    assert.equal(final.progress.processed, 10000);
+    assert.equal(final.completed_batches, 20);
+    assert.equal(final.counts.verified, 10000);
+    assert.equal(final.counts.valid, 10000);
     assert.ok(final.started_at && final.completed_at);
-    assert.equal(engine.state.calls.filter((c) => c.type === 'create').length, 2);
-    assert.deepEqual(engine.state.calls.map((c) => c.emails.length), [500, 500]);
+    assert.equal(engine.state.calls.filter((c) => c.type === 'create').length, 20);
+    assert.deepEqual(engine.state.calls.map((c) => c.emails.length), Array(20).fill(500));
 
     // Output structure: destination / Job_YYYYMMDD_001 / batch files + summary + all results
     const folder = await t.api.get(`/verification-folders/${final.job_folder.id}`);
-    assert.deepEqual(folder.body.files.map((f) => f.file_name).sort(), ['all_results.csv', 'batch_001_verified.csv', 'batch_002_verified.csv', 'verification_summary.csv']);
+    assert.equal(folder.body.files.filter((f) => /^batch_\d+_verified\.csv$/.test(f.file_name)).length, 20);
+    assert.ok(folder.body.files.some((f) => f.file_name === 'batch_020_verified.csv'));
+    assert.ok(folder.body.files.some((f) => f.file_name === 'all_results.csv'));
+    assert.ok(folder.body.files.some((f) => f.file_name === 'verification_summary.csv'));
     assert.equal(folder.body.breadcrumb.length, 2);
     assert.ok(!JSON.stringify(folder.body).includes(t.storageDir), 'no server paths exposed');
     assert.ok(!JSON.stringify(final).includes('storage_key'));
@@ -205,10 +212,10 @@ test('1,000 leads / batch 500: sequential batches, auto-saved before the next st
     assert.match(lines[1], /^Name 1,user1@example.com,Co 1,valid,/);
 
     const all = await t.api.raw(`/bulk-verification/jobs/${job.id}/download`);
-    assert.equal(all.text.trim().split('\r\n').length, 1001);
+    assert.equal(all.text.trim().split('\r\n').length, 10001);
     const summary = folder.body.files.find((f) => f.file_name === 'verification_summary.csv');
     const s = await t.api.raw(`/verification-files/${summary.id}/download`);
-    assert.match(s.text, /Total verified,1000/);
+    assert.match(s.text, /Total verified,10000/);
     assert.match(s.text, /Processing duration \(seconds\),\d+/);
 
     // History / list

@@ -12,10 +12,11 @@ import { join } from 'node:path';
 import { leadsCsv } from './helpers/leads.js';
 
 
-test('import 100 and 1,000 leads; reject 1,001', () => {
+test('import 100 and 10,000 leads; reject 10,001', () => {
+  assert.equal(MAX_LEADS, 10000);
   assert.equal(parseLeadsCsv(leadsCsv(100), 'a.csv').rows.length, 100);
-  assert.equal(parseLeadsCsv(leadsCsv(MAX_LEADS), 'a.csv').rows.length, 1000);
-  assert.throws(() => parseLeadsCsv(leadsCsv(1001), 'a.csv'), (e) => e.status === 413 && e.code === 'too_many_leads' && /1,001/.test(e.message));
+  assert.equal(parseLeadsCsv(leadsCsv(10000), 'a.csv').rows.length, 10000);
+  assert.throws(() => parseLeadsCsv(leadsCsv(10001), 'a.csv'), (e) => e.status === 413 && e.code === 'too_many_leads' && /10,001/.test(e.message));
 });
 
 test('preserves extra columns, quoted commas, quotes, line breaks and UTF-8', () => {

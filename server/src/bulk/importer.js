@@ -2,12 +2,12 @@
  * Lead import for Bulk Verification Jobs: CSV parsing (papaparse, already a server dependency),
  * header / email-column detection, per-row classification and batch planning.
  *
- * The 1,000-lead limit is enforced here, server-side; the UI check is only a convenience.
+ * The 10,000-lead limit is enforced here, server-side; the UI check is only a convenience.
  */
 import Papa from 'papaparse';
 import { ApiError } from '../errors.js';
 
-export const MAX_LEADS = 1000;
+export const MAX_LEADS = 10000;
 export const BATCH_SIZES = [100, 250, 500, 1000];
 export const DEFAULT_BATCH_SIZE = 500;
 export const MAX_IMPORT_BYTES = 10 * 1024 * 1024;

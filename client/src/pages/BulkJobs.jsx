@@ -76,7 +76,7 @@ export default function BulkJobs() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold tracking-tight text-slate-900">Bulk Verification Jobs</h1>
-          <p className="mt-1 text-sm text-slate-500">Import up to 1,000 leads and automatically verify, batch, and save your results.</p>
+          <p className="mt-1 text-sm text-slate-500">Import up to 10,000 leads and automatically verify, batch, and save your results.</p>
         </div>
         <Link to="/bulk-jobs/new" className="btn-primary self-start sm:self-auto">
           <Plus className="h-4 w-4" /> New Bulk Verification
@@ -113,7 +113,7 @@ export default function BulkJobs() {
           <EmptyState
             icon={Layers}
             title={o?.total ? 'No jobs match these filters' : 'No bulk verification jobs yet'}
-            description={o?.total ? 'Try another search or status.' : 'Import a CSV of up to 1,000 leads; it is verified batch by batch and saved to the folder you choose.'}
+            description={o?.total ? 'Try another search or status.' : 'Import a CSV of up to 10,000 leads; it is verified batch by batch and saved to the folder you choose.'}
             action={!o?.total && <Link to="/bulk-jobs/new" className="btn-primary"><Plus className="h-4 w-4" /> New Bulk Verification</Link>}
           />
         ) : (

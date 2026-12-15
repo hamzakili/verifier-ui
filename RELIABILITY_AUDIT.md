@@ -72,7 +72,7 @@ verified for every `db.tx` call).
 | R2 | Provider capacity | 3 concurrent jobs × 1 batch each = 3 MV files in flight. MV plan limits are not published in code. | Separate submission/monitoring limiters (implemented, conservative defaults); raise only after watching `/api/diagnostics`. |
 | R3 | Multi-process | Two processes on one database: batches are protected by leases; registry sync rows could be sent by both (harmless — the registry POST is an upsert by email). | Run one service instance (systemd already does). |
 | R4 | Legacy flow | `/api/verify/bulk` jobs are in-memory by design: lost on restart (the page reports "Lost track of bulk job"). | Use Bulk Verification Jobs for anything that matters. |
-| R5 | Limits | Imports are capped at **1,000 leads** (`MAX_LEADS`); 5,000/10,000-lead files are rejected with `too_many_leads`. | Kept as is (changing it changes product behaviour); tests assert the rejection. |
+| R5 | Limits | Imports are capped at **10,000 leads** (`MAX_LEADS`, raised from 1,000 in production commit `7d9a813` and merged into this release); larger files are rejected with `too_many_leads`. | Tests assert 10,000 is accepted and 10,001 rejected. |
 | R6 | SQLite | WAL + `busy_timeout=5000` were already set; SQLite errors were unclassified (all treated as permanent "verification" failures). | Configurable busy timeout, classification, startup `quick_check`, online backups (`VACUUM INTO`). |
 | R7 | Ops | `server/data/bulk.sqlite` (empty) is not referenced by configuration. | Left untouched. |
 
@@ -252,7 +252,7 @@ backup: scripts/backup-db.mjs on a migrated scratch database -> ok, integrity "o
 - **Registry**: 429 pauses all saves; outage → results kept, job completes, records synced later; partial success, then manual retry of only the failed rows; duplicates merged; dead letter; restart reloads pending rows; outage during a bulk job + retry endpoint; lookup outage before submission (no paid call).
 - **Lifecycle**: finalize guard (D16), pause during back-off, cancel during back-off.
 - **Database**: SQLITE_BUSY handling, rollback and error classification, migration 3 is additive.
-- **Files**: 5,000/10,000 leads rejected (1,000 cap), invalid CSV, and 1,000 leads with 200 duplicates checked for export accuracy and folder placement.
+- **Files**: 5,000/10,000 leads accepted and 10,001 rejected (10,000 cap), invalid CSV, and 1,000 leads with 200 duplicates checked for export accuracy and folder placement.
 
 ## 10. Deployment and rollback
 
@@ -306,7 +306,7 @@ would be lost, so do not do this for a code-only problem.
 ## 11. Known limitations
 
 - **No authentication** in the app (R1). The proxy must protect it.
-- Imports are still capped at 1,000 leads (R5). 5k/10k files are rejected with a clear error, not split.
+- Imports are capped at 10,000 leads (R5). Larger files are rejected with a clear error, not split.
 - Legacy `/api/verify/bulk` jobs remain in memory (R4); only Bulk Verification Jobs are durable.
 - One process per database (R3). A second instance would be safe for batches, but could send the same registry row twice (harmless upsert).
 - `monitor_pending` is undocumented by MillionVerifier. It is treated as transient, based on code and context. If it ever means something terminal, the job will wait up to `PROVIDER_MONITOR_MAX_MS` before failing; it is never re-uploaded.

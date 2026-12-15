@@ -134,7 +134,7 @@ export function createRegistryJournal(db) {
 
     /**
      * Keep the table small: confirmed rows of single checks / legacy bulk runs (no job) are dropped
-     * after the retention period. Rows of bulk jobs are kept (bounded by the job's 1,000 leads) so the
+     * after the retention period. Rows of bulk jobs are kept (bounded by the job's leads, at most 10,000) so the
      * job page can always show its synchronisation state.
      */
     purgeSynced(days = SYNCED_RETENTION_DAYS) {
