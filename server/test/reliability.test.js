@@ -989,7 +989,7 @@ test('database: migration 3 is additive — an existing database keeps its jobs 
   db.raw.exec('DROP TABLE registry_sync_queue; DELETE FROM schema_migrations WHERE id = 3;');
   db.close();
   db = openBulkDatabase(file, { logger: quiet });
-  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4, 5]); // 4: display_name, 5: folder deleted_at (both additive)
+  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4, 5, 6]); // 4: display_name, 5: folder deleted_at, 6: api_tokens (all additive)
   assert.equal(db.get("SELECT folder_name FROM verification_folders WHERE id = 'f1'").folder_name, 'F');
   assert.equal(db.get('SELECT COUNT(*) n FROM registry_sync_queue').n, 0);
   db.close();
@@ -1010,7 +1010,7 @@ test('database: migration 5 is additive — existing folders are kept and stay v
   db.run("INSERT INTO verification_folders (id, owner_id, parent_folder_id, folder_name, created_at, updated_at) VALUES ('c', 'o', 'p', 'DIMX', 'now', 'now')");
   db.close();
   db = openBulkDatabase(file, { logger: quiet });
-  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4, 5]);
+  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(db.all('SELECT id, folder_name, deleted_at FROM verification_folders ORDER BY id').map((r) => [r.id, r.folder_name, r.deleted_at]), [['c', 'DIMX', null], ['p', '12.14.26', null]]);
   assert.throws(() => db.run("INSERT INTO verification_folders (id, owner_id, folder_name, created_at, updated_at) VALUES ('p2', 'o', '12.14.26', 'now', 'now')"), /UNIQUE/);
   db.run("UPDATE verification_folders SET deleted_at = 'now' WHERE id IN ('p', 'c')");

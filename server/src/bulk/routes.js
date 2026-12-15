@@ -19,8 +19,21 @@ function contentDisposition(name) {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
-export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, limiter, requestedMode, logger = console }) {
+// Every id in a bulk route is a server-generated UUID. Anything else (path tricks, enumeration
+// attempts, typos) is answered like an unknown id, before any lookup.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, limiters = {}, requestedMode, logger = console }) {
   const r = express.Router();
+  const pass = (req, res, next) => next();
+  const download = limiters.download || pass;
+  for (const [param, code, message] of [
+    ['id', 'not_found', 'Not found.'],
+    ['batchId', 'batch_not_found', 'Batch not found.'],
+    ['importId', 'import_not_found', 'Import not found.'],
+  ]) {
+    r.param(param, (req, res, next, value) => (UUID.test(value) ? next() : next(new ApiError(404, code, message))));
+  }
 
   r.use((req, res, next) => {
     const owner = resolveOwner(req);
@@ -28,7 +41,9 @@ export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, lim
     req.ownerId = String(owner);
     next();
   });
-  if (limiter) r.use(limiter);
+  // Rate limits per owner: every request, then changes, then downloads (per route below).
+  if (limiters.all) r.use(limiters.all);
+  if (limiters.write) r.use((req, res, next) => (['GET', 'HEAD'].includes(req.method) ? next() : limiters.write(req, res, next)));
 
   /** Remove stored bytes after the records are gone. Failures are logged, not hidden: 'done' | 'partial'. */
   async function removeStored(keys) {
@@ -81,7 +96,7 @@ export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, lim
   // ------------------------------------------------------------ folders & files
 
   // Verified-only CSV combining every bulk job whose results are in this folder or below it.
-  r.get('/verification-folders/:id/download/verified-only', (req, res) => {
+  r.get('/verification-folders/:id/download/verified-only', download, (req, res) => {
     const { folder, jobs: list } = folders.verifiedExportJobs(req.ownerId, req.params.id);
     if (!list.length) throw new ApiError(404, 'no_verification_jobs', 'This folder does not contain results of any bulk verification job.');
     const { buffer, rowCount } = buildCombinedVerifiedCsv(db, list, jobDisplayName);
@@ -145,6 +160,7 @@ export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, lim
 
   r.get(
     '/verification-files/:id/download',
+    download,
     asyncRoute(async (req, res) => {
       const f = jobs.fileById(req.ownerId, req.params.id);
       await sendFile(res, f, f.job_id ? jobFileName(f.job_id, req.ownerId, f.file_name) : f.file_name);
@@ -241,6 +257,7 @@ export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, lim
 
   r.get(
     '/bulk-verification/jobs/:id/batches/:batchId/download',
+    download,
     asyncRoute(async (req, res) => {
       const f = jobs.batchFile(req.ownerId, req.params.id, req.params.batchId);
       await sendFile(res, f, jobFileName(req.params.id, req.ownerId, f.file_name));
@@ -250,6 +267,7 @@ export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, lim
   // Verified-only CSV of one job (deliverable records only, all batches).
   r.get(
     '/bulk-verification/jobs/:id/download/verified-only',
+    download,
     asyncRoute(async (req, res) => {
       const { job, file } = jobs.verifiedOnly(req.ownerId, req.params.id);
       if (file && (await storage.exists(file.storage_key))) {
@@ -264,6 +282,7 @@ export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, lim
 
   r.get(
     '/bulk-verification/jobs/:id/download',
+    download,
     asyncRoute(async (req, res) => {
       const f = jobs.jobFile(req.ownerId, req.params.id);
       await sendFile(res, f, jobFileName(req.params.id, req.ownerId, f.file_name));

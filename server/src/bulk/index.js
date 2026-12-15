@@ -2,6 +2,7 @@
  * Bulk Verification Jobs module: wires the database, folders, exporter, job service, background
  * runner and HTTP routes together on top of the app's existing verification engine (`central`).
  */
+import { basename } from 'node:path';
 import { openBulkDatabase } from './db.js';
 import { createFolderService } from './folders.js';
 import { createExporter, createStorage } from './exporter.js';
@@ -9,17 +10,17 @@ import { createJobService } from './jobs.js';
 import { createBulkRunner } from './runner.js';
 import { createBulkRouter } from './routes.js';
 import { createRegistryJournal } from './registryJournal.js';
+import { LEGACY_OWNER } from '../auth.js';
 
 /**
- * This app has no user accounts: it is a single-user tool. Every bulk job, folder and file is
- * still stored with an owner id and every query is scoped to it, so per-user (or per-org)
- * isolation only needs a different resolveOwner — e.g. one that reads the authenticated user
- * from a session or token — without touching the rest of the module.
+ * Every bulk job, folder and file is stored with an owner id and every query is scoped to it.
+ * The owner is the one the access token belongs to (auth.js sets req.auth). With AUTH_MODE=off it is
+ * the single-user owner "local", which also owns every record created before access control existed.
  */
-export const SINGLE_USER_OWNER = 'local';
-const defaultResolveOwner = () => SINGLE_USER_OWNER;
+export const SINGLE_USER_OWNER = LEGACY_OWNER;
+const defaultResolveOwner = (req) => req.auth?.ownerId ?? null;
 
-export function createBulkModule({ config, central: realCentral, service, providers, limiter, requestedMode, options = {}, logger = options.logger || console }) {
+export function createBulkModule({ config, central: realCentral, service, providers, limiters, requestedMode, options = {}, logger = options.logger || console }) {
   // options.engine: tests substitute a controllable engine with the same interface as `central`.
   const central = options.engine || realCentral;
   const db = openBulkDatabase(options.dbFile ?? config.bulk.dbFile, { busyTimeoutMs: config.bulk.dbBusyTimeoutMs, logger });
@@ -64,7 +65,7 @@ export function createBulkModule({ config, central: realCentral, service, provid
     logger,
   });
   jobs.attachRunner(runner);
-  const router = createBulkRouter({ jobs, folders, storage, db, resolveOwner: options.resolveOwner || defaultResolveOwner, limiter, requestedMode, logger });
+  const router = createBulkRouter({ jobs, folders, storage, db, resolveOwner: options.resolveOwner || defaultResolveOwner, limiters, requestedMode, logger });
 
   return {
     db,
@@ -83,8 +84,8 @@ export function createBulkModule({ config, central: realCentral, service, provid
         jobs: byStatus,
         failedBatchesLast24h: failedBatches24h,
         registrySync: journal.stats(),
-        database: { file: db.file === ':memory:' ? ':memory:' : db.file, integrity: db.integrity, ...db.sizes(), migrations: db.migrations().map((m) => m.id) },
-        storageDir: storage.root,
+        // File names only: absolute server paths are never exposed.
+        database: { file: db.file === ':memory:' ? ':memory:' : basename(db.file), integrity: db.integrity, ...db.sizes(), migrations: db.migrations().map((m) => m.id) },
       };
     },
     async close() {

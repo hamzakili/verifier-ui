@@ -172,6 +172,38 @@ export function loadConfig(env = process.env) {
     warnings.push('Email registry is not configured (EMAIL_REGISTRY_API_URL / EMAIL_REGISTRY_API_TOKEN); every email goes straight to the provider');
   }
 
+  // --- API access control -------------------------------------------------------------
+  // token (default): every /api route except /api/health needs "Authorization: Bearer <token>"
+  // (tokens are created with `npm run token -- create ...`). off: the old single-user behaviour
+  // (everything belongs to owner "local"), for local development only. Under `node --test` the
+  // default is off so the existing suites keep their owner-header harness; security tests opt in.
+  const rawMode = (env.AUTH_MODE || '').trim().toLowerCase();
+  let authMode = rawMode || (UNDER_TEST ? 'off' : 'token');
+  if (!['token', 'off'].includes(authMode)) {
+    warnings.push(`AUTH_MODE="${rawMode.slice(0, 20)}" is not supported (use token or off); using token`);
+    authMode = 'token';
+  }
+  if (authMode === 'off' && !UNDER_TEST) {
+    warnings.push('AUTH_MODE=off: the API has NO authentication (single owner "local"). Use only on a private development machine.');
+  }
+  const trust = (env.TRUST_PROXY ?? 'loopback').trim();
+  config.auth = {
+    mode: authMode,
+    // Failed authentication attempts per client IP before further attempts get 429 (per window).
+    failureLimit: boundedInt(env, 'AUTH_FAILURE_LIMIT', 20, 1, 1000, warnings),
+    failureWindowMs: boundedInt(env, 'AUTH_FAILURE_WINDOW_MS', 15 * 60_000, 1_000, 24 * 60 * 60_000, warnings),
+    // /api/diagnostics: admin token required unless explicitly made public (it never shows paths or owner data).
+    diagnosticsPublic: String(env.DIAGNOSTICS_PUBLIC || '').trim().toLowerCase() === 'true',
+  };
+  // Express "trust proxy": which reverse proxy may set X-Forwarded-For (rate limits are per client IP).
+  // Default "loopback": nginx on the same host. "false" disables; a number = hops; or a list of IPs/CIDRs.
+  config.trustProxy = trust === 'false' || trust === '' ? false : /^\d+$/.test(trust) ? Number(trust) : trust;
+  config.rateLimits = {
+    readsPerMinute: boundedInt(env, 'RATE_LIMIT_READS_PER_MINUTE', 600, 10, 100_000, warnings),
+    writesPerMinute: boundedInt(env, 'RATE_LIMIT_WRITES_PER_MINUTE', 120, 5, 100_000, warnings),
+    downloadsPerMinute: boundedInt(env, 'RATE_LIMIT_DOWNLOADS_PER_MINUTE', 60, 1, 100_000, warnings),
+  };
+
   for (const id of PROVIDER_IDS) {
     if (!config.providers[id].apiKey) {
       warnings.push(`${id} has no API key configured; it will run in Mock Sandbox mode only`);

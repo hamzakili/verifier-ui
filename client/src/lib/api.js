@@ -3,6 +3,8 @@
  * The preferred mode (live/mock) is sent as a header; the server falls back to
  * mock automatically if no API key is configured.
  */
+import { authHeader, notifyAuthRequired } from './auth';
+
 const API_BASE = import.meta.env.VITE_API_BASE || '';
 
 let preferredMode = 'live';
@@ -28,6 +30,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
       headers: {
         Accept: 'application/json',
         'x-verifier-mode': preferredMode,
+        ...authHeader(),
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -48,6 +51,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
     // Non-JSON: usually the Vite proxy reporting the backend is down.
   }
 
+  if (res.status === 401) notifyAuthRequired(data?.error?.code || 'unauthenticated');
   if (!res.ok) {
     const fallback =
       res.status === 502 || res.status === 503 || res.status === 504 || (res.status === 500 && !data)
@@ -63,6 +67,8 @@ async function request(path, { method = 'GET', body, signal } = {}) {
 }
 
 export const api = {
+  /** Who is signed in; 401 when the token is missing, invalid or expired. */
+  session: () => request('/api/auth/session'),
   status: () => request('/api/status'),
   account: () => request('/api/account'),
   verifySingle: (email) => request('/api/verify/single', { method: 'POST', body: { email, source: 'manual' } }),
@@ -125,7 +131,7 @@ function query(params) {
 export async function downloadFromApi(path, fallbackName = 'download.csv') {
   let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, { headers: { 'x-verifier-mode': preferredMode } });
+    res = await fetch(`${API_BASE}${path}`, { headers: { 'x-verifier-mode': preferredMode, ...authHeader() } });
   } catch {
     throw new ApiRequestError('Cannot reach the verifier server. Make sure it is running (npm run dev).', { code: 'network_error', retryable: true });
   }
@@ -136,6 +142,7 @@ export async function downloadFromApi(path, fallbackName = 'download.csv') {
     } catch {
       /* not JSON */
     }
+    if (res.status === 401) notifyAuthRequired(data?.error?.code || 'unauthenticated');
     throw new ApiRequestError(data?.error?.message || `Download failed (HTTP ${res.status}).`, { status: res.status, code: data?.error?.code || 'http_error' });
   }
   const cd = res.headers.get('content-disposition') || '';

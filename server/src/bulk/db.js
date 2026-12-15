@@ -238,6 +238,29 @@ const MIGRATIONS = [
         ON verification_folders (owner_id, IFNULL(parent_folder_id, ''), lower(folder_name)) WHERE deleted_at IS NULL;
     `,
   },
+  {
+    // API access tokens (auth.js). Additive: a new table and new indexes only; no existing row changes.
+    // Ownership already exists on every bulk table (owner_id NOT NULL); rows created before access
+    // control belong to the single-user owner "local", so a token created for owner "local" sees exactly
+    // those rows. Only the SHA-256 of a token's secret is stored; the token itself is shown once.
+    id: 6,
+    name: 'api_access_tokens',
+    sql: `
+      CREATE TABLE IF NOT EXISTS api_tokens (
+        id            TEXT PRIMARY KEY,
+        owner_id      TEXT NOT NULL,
+        label         TEXT,
+        scope         TEXT NOT NULL CHECK (scope IN ('read', 'write', 'admin')),
+        secret_sha256 TEXT NOT NULL,
+        created_at    TEXT NOT NULL,
+        expires_at    TEXT,
+        revoked_at    TEXT,
+        last_used_at  TEXT
+      );
+      CREATE INDEX IF NOT EXISTS ix_api_tokens_owner ON api_tokens (owner_id);
+      CREATE INDEX IF NOT EXISTS ix_files_owner_job ON verification_files (owner_id, job_id);
+    `,
+  },
 ];
 
 /**

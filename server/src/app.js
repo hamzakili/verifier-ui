@@ -7,24 +7,14 @@ import { createCentralVerification } from './central.js';
 import { fromRegistryRecord, isUsable } from './services/registryMapping.js';
 import { createEmailRegistryService } from './services/emailRegistryService.js';
 import { createBulkModule } from './bulk/index.js';
+import { createAuth, createTokenStore, rateLimit } from './auth.js';
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-
-/** Minimal fixed-window rate limiter (per IP) to protect credits from runaway clients. */
-function rateLimit({ windowMs, max }) {
-  const hits = new Map();
-  setInterval(() => hits.clear(), windowMs).unref();
-  return (req, res, next) => {
-    const n = (hits.get(req.ip) || 0) + 1;
-    hits.set(req.ip, n);
-    if (n > max) {
-      return next(new ApiError(429, 'rate_limited', 'Too many verification requests. Please slow down and retry in a minute.'));
-    }
-    next();
-  };
-}
+// Ids of the in-memory bulk engine jobs as returned by POST /api/verify/bulk ("cj_<uuid>", or a
+// provider / mock id): a conservative character set, checked before the owner lookup.
+const ENGINE_JOB_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 /** Normalized, provider-independent view of a single result (spec format). */
 function verificationSummary(result, flags, availableFlags, providerDetails) {
@@ -74,16 +64,65 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
     return { ...healthCache.value, ...central.registryStatus() };
   }
 
+  // --- bulk verification jobs + verification folders/files (created first: it owns the database) ---
+  const limits = config.rateLimits || { readsPerMinute: 600, writesPerMinute: 120, downloadsPerMinute: 60 };
+  const bulk =
+    bulkOptions === false
+      ? null
+      : createBulkModule({
+          config,
+          central,
+          service,
+          providers: registry,
+          limiters: {
+            // Per owner (per IP before sign-in). Verification itself is paced by the runner.
+            all: rateLimit({ windowMs: 60_000, max: limits.readsPerMinute }),
+            write: rateLimit({ windowMs: 60_000, max: limits.writesPerMinute, message: 'Too many changes in a short time. Please wait a moment and retry.' }),
+            download: rateLimit({ windowMs: 60_000, max: limits.downloadsPerMinute, message: 'Too many downloads in a short time. Please wait a moment and retry.' }),
+          },
+          requestedMode,
+          options: bulkOptions || {},
+        });
+
+  // --- access control ------------------------------------------------------------
+  const authMode = config.auth?.mode || 'off';
+  if (authMode === 'token' && !bulk) throw new Error('AUTH_MODE=token needs the bulk database (api_tokens).');
+  const tokens = bulk ? createTokenStore(bulk.db) : null;
+  const auth = createAuth({ config, tokens });
+  const admin = auth.requireScope('admin');
+  // Owner of each engine job created through POST /api/verify/bulk (in memory, like the jobs themselves).
+  const engineJobOwners = new Map();
+
   const app = express();
   app.disable('x-powered-by');
-  app.use(cors({ origin: config.corsOrigins }));
+  // Client IPs for rate limits come from X-Forwarded-For only when the proxy is trusted (TRUST_PROXY).
+  app.set('trust proxy', config.trustProxy ?? false);
+  // Authorization is allowed by the preflight (requested headers are reflected); the browser may read
+  // the download name, rate-limit wait and row count of responses from this (cross-origin) API.
+  app.use(cors({ origin: config.corsOrigins, exposedHeaders: ['Content-Disposition', 'Retry-After', 'X-Row-Count'] }));
   // Lead imports carry the CSV text (<= 10 MB file); parsed here before the general 5 MB limit applies.
   app.use('/api/bulk-verification/import', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '5mb' }));
 
-  // --- health & status ----------------------------------------------------------
+  // --- health (public) & authentication for everything else under /api ----------------
 
   app.get('/api/health', (req, res) => res.json({ ok: true }));
+
+  const publicPaths = new Set(config.auth?.diagnosticsPublic ? ['/diagnostics'] : []);
+  app.use('/api', (req, res, next) => (publicPaths.has(req.path) && req.method === 'GET' ? next() : auth.authenticate(req, res, next)));
+
+  /** Who is signed in (the client checks this at start-up). Never returns the token itself. */
+  app.get('/api/auth/session', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      success: true,
+      mode: auth.mode,
+      authenticated: true,
+      owner_id: req.auth.ownerId,
+      scope: req.auth.scope,
+      token: req.auth.tokenId ? { id: req.auth.tokenId, label: req.auth.label ?? null, expires_at: req.auth.expiresAt ?? null } : null,
+    });
+  });
 
   /** Connection status for the active provider. Never returns a key. */
   app.get(
@@ -114,7 +153,8 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
     });
   });
 
-  app.post('/api/providers/switch', (req, res) => {
+  // Instance-wide setting (affects every user): admin only.
+  app.post('/api/providers/switch', admin, (req, res) => {
     const active = registry.setActive(req.body?.provider);
     console.log(`[providers] active provider -> ${active}`);
     res.json({
@@ -148,7 +188,7 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
 
   // --- verification ------------------------------------------------------------
 
-  const verifyLimiter = rateLimit({ windowMs: 60_000, max: 60 });
+  const verifyLimiter = rateLimit({ windowMs: 60_000, max: 60, message: 'Too many verification requests. Please slow down and retry in a minute.' });
 
   app.post(
     '/api/verify/single',
@@ -244,7 +284,12 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
       const filename = String(req.body?.filename || `upload-${Date.now()}.csv`).slice(0, 120);
       // Email-first: reused / in-progress emails are never sent to the provider.
       // dedupe: an identical list re-submitted while its job still runs (double click) gets the same job.
-      const job = await central.createBulkJob(rows, filename, requestedMode(req), { source: sourceOf(req, 'csv_import'), dedupe: true });
+      // dedupe only ever returns this owner's own job: an identical list from another owner gets a new job.
+      let job = await central.createBulkJob(rows, filename, requestedMode(req), { source: sourceOf(req, 'csv_import'), dedupe: true });
+      if (job.duplicate && engineJobOwners.has(job.jobId) && engineJobOwners.get(job.jobId) !== req.auth.ownerId) {
+        job = await central.createBulkJob(rows, filename, requestedMode(req), { source: sourceOf(req, 'csv_import'), dedupe: false });
+      }
+      engineJobOwners.set(job.jobId, req.auth.ownerId);
 
       res.status(job.duplicate ? 200 : 201).json({
         mode: job.mode,
@@ -264,8 +309,18 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
     }),
   );
 
+  /**
+   * Engine jobs are readable only by the owner who created them through POST /api/verify/bulk. Ids of
+   * other owners' jobs, of the bulk runner's internal engine jobs, and malformed ids are all 404.
+   */
+  const ownEngineJob = (req, res, next) =>
+    ENGINE_JOB_ID.test(req.params.jobId) && engineJobOwners.get(req.params.jobId) === req.auth.ownerId
+      ? next()
+      : next(new ApiError(404, 'job_not_found', 'Bulk job not found.'));
+
   app.get(
     '/api/verify/bulk/:jobId',
+    ownEngineJob,
     asyncRoute(async (req, res) => {
       const s = await central.bulkStatus(req.params.jobId);
       req.verificationProvider = s.provider;
@@ -275,6 +330,7 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
 
   app.get(
     '/api/verify/bulk/:jobId/results',
+    ownEngineJob,
     asyncRoute(async (req, res) => {
       const r = await central.bulkResults(req.params.jobId);
       res.json(r);
@@ -284,6 +340,8 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
   // --- email registry (browser -> this server -> Laravel; the token stays here) ---------
 
   const registryLimiter = rateLimit({ windowMs: 60_000, max: 120 });
+  // The registry is shared by every user of this instance: listing, reading and looking up individual
+  // records (email addresses) is admin only; aggregate statistics are readable by any signed-in user.
   const requireRegistry = (req, res, next) =>
     store ? next() : next(new ApiError(503, 'registry_not_configured', 'The email registry is not configured on the server (EMAIL_REGISTRY_API_URL / EMAIL_REGISTRY_API_TOKEN).'));
 
@@ -300,6 +358,7 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
   /** List/search records: page, limit (<= 100 here), search, status, result, provider, domain, sort, direction. */
   app.get(
     '/api/registry/records',
+    admin,
     registryLimiter,
     requireRegistry,
     asyncRoute(async (req, res) => {
@@ -319,6 +378,7 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
 
   app.get(
     '/api/registry/records/:id',
+    admin,
     registryLimiter,
     requireRegistry,
     asyncRoute(async (req, res) => {
@@ -330,6 +390,7 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
   /** Batch lookup (read-only): which of these emails already have a record. */
   app.post(
     '/api/registry/lookup',
+    admin,
     registryLimiter,
     requireRegistry,
     asyncRoute(async (req, res) => {
@@ -357,25 +418,12 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
   }
 
   /** Reset the mock sandbox balances. */
-  app.post('/api/mock/reset', (req, res) => {
+  app.post('/api/mock/reset', admin, (req, res) => {
     service.resetMock();
     res.json({ ok: true });
   });
 
-  // --- bulk verification jobs + verification folders/files ------------------------
-
-  const bulk =
-    bulkOptions === false
-      ? null
-      : createBulkModule({
-          config,
-          central,
-          service,
-          providers: registry,
-          limiter: rateLimit({ windowMs: 60_000, max: 600 }), // progress polling + downloads; verification itself is paced by the runner
-          requestedMode,
-          options: bulkOptions || {},
-        });
+  // --- bulk verification jobs + verification folders/files (routes) ---------------
   if (bulk) app.use('/api', bulk.router);
 
   /**
@@ -385,6 +433,7 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
    */
   app.get(
     '/api/diagnostics',
+    (req, res, next) => (config.auth?.diagnosticsPublic ? next() : admin(req, res, next)),
     asyncRoute(async (req, res) => {
       res.set('Cache-Control', 'no-store');
       let disk = null;
@@ -431,5 +480,5 @@ export function createApp(config, { store: injectedStore, centralTiming, bulk: b
     send(isApi ? err.status : 500, err.code || 'internal_error', isApi ? err.message : 'Unexpected server error.', isApi && err.status === 422 ? err.details : undefined);
   });
 
-  return { app, registry, service, central, store, bulk };
+  return { app, registry, service, central, store, bulk, tokens, auth };
 }

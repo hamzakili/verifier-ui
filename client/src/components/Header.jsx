@@ -1,4 +1,5 @@
-import { Menu, RefreshCw, Coins, WifiOff, AlertTriangle } from 'lucide-react';
+import { Menu, RefreshCw, Coins, WifiOff, AlertTriangle, LogOut } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
 import { formatNumber, formatDateTime } from '../lib/format';
 
@@ -90,6 +91,21 @@ function CreditPill() {
   );
 }
 
+function SignOut() {
+  const { session, signOut } = useAuth();
+  if (session?.mode !== 'token') return null; // AUTH_MODE=off: nothing to sign out of
+  return (
+    <button
+      className="rounded-md p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+      onClick={signOut}
+      aria-label="Sign out"
+      title={`Signed in${session.token?.label ? ` (${session.token.label})` : ''} · ${session.scope} access. Sign out`}
+    >
+      <LogOut className="h-4 w-4" />
+    </button>
+  );
+}
+
 export default function Header({ title, onMenu }) {
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/85 px-4 backdrop-blur sm:px-6">
@@ -100,6 +116,7 @@ export default function Header({ title, onMenu }) {
       <div className="flex items-center gap-2 sm:gap-3">
         <ApiStatus />
         <CreditPill />
+        <SignOut />
       </div>
     </header>
   );
