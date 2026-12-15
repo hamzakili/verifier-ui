@@ -207,7 +207,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
     return b;
   }
 
-  /** Recompute job + batch counters from the leads (cheap at <= 1,000 leads; one source of truth). */
+  /** Recompute job + batch counters from the leads (one source of truth). */
   function refreshCounters(jobId) {
     db.tx(() => {
       const t = now();

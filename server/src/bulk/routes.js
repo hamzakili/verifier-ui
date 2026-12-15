@@ -100,7 +100,7 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
   r.get('/bulk-verification/plan', (req, res) => {
     const eligible = Number.parseInt(req.query.eligible, 10);
     const size = Number.parseInt(req.query.batch_size, 10);
-    if (!Number.isInteger(eligible) || eligible < 0 || eligible > 1000) throw new ApiError(422, 'invalid_eligible', '"eligible" must be between 0 and 1,000.');
+    if (!Number.isInteger(eligible) || eligible < 0 || eligible > 10000) throw new ApiError(422, 'invalid_eligible', '"eligible" must be between 0 and 10,000.');
     if (!BATCH_SIZES.includes(size)) throw new ApiError(422, 'invalid_batch_size', `"batch_size" must be one of ${BATCH_SIZES.join(', ')}.`);
     res.json({ success: true, plan: planBatches(eligible, size) });
   });

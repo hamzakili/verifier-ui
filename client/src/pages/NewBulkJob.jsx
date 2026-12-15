@@ -14,7 +14,7 @@ import FolderPicker from '../components/bulk/FolderPicker';
 import ProviderSelector from '../components/ProviderSelector';
 import ModeToggle from '../components/ModeToggle';
 
-const MAX_LEADS = 1000;
+const MAX_LEADS = 10000;
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const STEPS = [
   { id: 'import', label: 'Import Leads', icon: UploadCloud },
