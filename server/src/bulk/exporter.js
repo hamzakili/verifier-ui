@@ -95,7 +95,69 @@ export function createStorage(rootDir) {
  * downloads prefix it with the job name; a renamed file downloads under exactly the name it was given.
  */
 export function isGeneratedFileName(name) {
-  return /^batch_\d{3,}_verified\.csv$/.test(name) || name === 'all_results.csv' || name === 'verification_summary.csv';
+  return /^batch_\d{3,}_verified\.csv$/.test(name) || ['all_results.csv', 'verification_summary.csv', VERIFIED_ONLY_FILE].includes(name);
+}
+
+/**
+ * Verified-only export: the deliverable addresses only. The canonical field is the lead's
+ * verification_status (normalized from every provider: MillionVerifier "ok" / NeverBounce "valid"
+ * -> "valid"); catch-all, unknown, disposable, invalid and unverified records are left out.
+ */
+export const VERIFIED_ONLY_FILE = 'verified_only.csv';
+export const VERIFIED_STATUSES = ['valid'];
+
+/**
+ * The job's verified records, one row per address: eligible leads whose verification completed with
+ * a deliverable status (duplicate rows of the same address are not repeated), in original row order.
+ */
+export function verifiedLeads(db, jobId) {
+  return db.all(
+    `SELECT * FROM bulk_verification_job_leads
+      WHERE job_id = ? AND eligibility = 'eligible' AND processing_status = 'completed'
+        AND verification_status IN (${VERIFIED_STATUSES.map(() => '?').join(',')})
+      ORDER BY original_row_number`,
+    jobId,
+    ...VERIFIED_STATUSES,
+  );
+}
+
+/** verified_only.csv for one job: same columns as all_results.csv; header only when nothing is verified. */
+export function buildVerifiedOnlyCsv(db, job) {
+  const { columns, extra } = outputColumns(JSON.parse(job.columns_json));
+  const rows = verifiedLeads(db, job.id).map((l) => leadToRow(l, extra));
+  return { buffer: toCsv(columns, rows), rowCount: rows.length, columns };
+}
+
+/**
+ * Verified records of several jobs (e.g. every job in a folder) in one CSV. Columns are the union of
+ * the jobs' columns (first seen first) plus "source_job". An address verified by more than one job
+ * appears once, with its most recent verification. Rows follow the jobs' order, then row order.
+ */
+export function buildCombinedVerifiedCsv(db, jobsList, labelOf = (j) => j.job_name) {
+  const columns = [];
+  const seen = new Set();
+  const add = (c) => {
+    if (!seen.has(c)) {
+      seen.add(c);
+      columns.push(c);
+    }
+  };
+  const byEmail = new Map();
+  for (const job of jobsList) {
+    const out = outputColumns(JSON.parse(job.columns_json));
+    out.columns.forEach(add);
+    for (const lead of verifiedLeads(db, job.id)) {
+      const row = { ...leadToRow(lead, out.extra), source_job: labelOf(job) };
+      const prev = byEmail.get(lead.normalized_email);
+      if (!prev || String(lead.verified_at || '') > String(prev.verifiedAt || '')) {
+        // Keep the first position, newest result.
+        byEmail.set(lead.normalized_email, { row, verifiedAt: lead.verified_at, order: prev ? prev.order : byEmail.size });
+      }
+    }
+  }
+  add('source_job');
+  const rows = [...byEmail.values()].sort((a, b) => a.order - b.order).map((x) => x.row);
+  return { buffer: toCsv(columns, rows), rowCount: rows.length, columns };
 }
 
 /** Neutralize spreadsheet formulas (CSV injection) without touching ordinary values like "+1 555". */
@@ -202,6 +264,12 @@ export function createExporter({ db, storage }) {
       const byRow = new Map(leads.map((l) => [l.original_row_number, l]));
       const rows = leads.map((l) => leadToRow(l, extra, l.eligibility === 'duplicate' ? byRow.get(l.duplicate_of_row) : null));
       return saveFile({ job, kind: 'all_results', fileName: 'all_results.csv', buffer: toCsv(columns, rows), rowCount: rows.length });
+    },
+
+    /** verified_only.csv: the job's deliverable records only (see VERIFIED_STATUSES), across all batches. */
+    async exportVerifiedOnly(job) {
+      const { buffer, rowCount } = buildVerifiedOnlyCsv(db, job);
+      return saveFile({ job, kind: 'verified_only', fileName: VERIFIED_ONLY_FILE, buffer, rowCount });
     },
 
     /** verification_summary.csv: one metric per row. */

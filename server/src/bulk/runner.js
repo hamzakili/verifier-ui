@@ -40,7 +40,7 @@
 import { randomUUID } from 'node:crypto';
 import { availableFlagsFor } from '../services/registryMapping.js';
 import { normalizeEmail } from './importer.js';
-import { classifyProviderError, classifySqliteError, backoffDelay, jitter, redact } from '../errors.js';
+import { classifyProviderError, classifySqliteError, backoffDelay, jitter, redact, monitoringMessage } from '../errors.js';
 
 const DEFAULTS = {
   pollMs: 3_000,
@@ -475,12 +475,12 @@ export function createBulkRunner({ db, jobs, central, providers, exporter, optio
         if (!c.transient) throw err;
         monitorErrors += 1;
         metrics.monitorErrors += 1;
-        const monitor = { failing: true, errors: monitorErrors, category: c.category, lastError: err.message, lastErrorCode: err.code ?? null, since: new Date(lastOk).toISOString(), lastErrorAt: now() };
+        const monitor = { failing: true, errors: monitorErrors, category: c.category, lastError: monitoringMessage(err.message), lastErrorCode: err.code ?? null, since: new Date(lastOk).toISOString(), lastErrorAt: now() };
         live.set(batch.id, { ...(live.get(batch.id) || {}), monitor });
         log('warn', 'provider_monitor_error', { ...base, provider_job_ref: providerRef, provider: conf.provider, attempt: monitorErrors, error_category: c.category, code: err.code ?? null, http_status: err.httpStatus ?? err.status ?? null, duration_ms: Date.now() - checkStarted });
         if (Date.now() - lastOk > T.monitorMaxMs) {
           throw Object.assign(
-            new Error(`No status update from the provider for ${Math.round((Date.now() - lastOk) / 60_000)} minutes (${err.message}). The provider job was not submitted again; Retry re-attaches to it.`),
+            new Error(`No status update from the provider for ${Math.round((Date.now() - lastOk) / 60_000)} minutes (${monitoringMessage(err.message)}). The provider job was not submitted again; Retry re-attaches to it.`),
             { code: 'monitor_timeout', status: 504 },
           );
         }
@@ -565,6 +565,7 @@ export function createBulkRunner({ db, jobs, central, providers, exporter, optio
     for (let i = 1; i <= T.exportAttempts; i++) {
       try {
         await exporter.exportAllResults(job);
+        await exporter.exportVerifiedOnly(job);
         await exporter.exportSummary(job);
         return null;
       } catch (err) {

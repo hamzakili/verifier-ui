@@ -94,6 +94,15 @@ export const jitter = (ms, random = Math.random) => Math.round(ms / 2 + random()
  *             auth | insufficient_credits | ip_blocked | invalid_job | provider_job_failed |
  *             provider_job_paused | monitor_timeout | unconfirmed | permanent
  */
+/**
+ * A provider error message for a job that the provider ALREADY accepted (status checks, report
+ * downloads, monitoring timeouts). Generic "unavailable" messages advise switching provider, which
+ * is right before an upload but would pay twice for a submitted file: that advice is removed here.
+ */
+export function monitoringMessage(message) {
+  return String(message ?? '').replace(/\s*You can retry shortly, or switch to NeverBounce manually\.?/gi, '').trim();
+}
+
 export function classifyProviderError(err) {
   const code = err?.code;
   const status = err?.status;

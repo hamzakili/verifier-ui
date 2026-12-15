@@ -101,6 +101,7 @@ export default function BulkJobDetail() {
   const current = job.batches.find((b) => b.batch_number === job.current_batch);
   const allResults = job.files.find((f) => f.kind === 'all_results');
   const summaryFile = job.files.find((f) => f.kind === 'summary');
+  const verifiedFile = job.files.find((f) => f.kind === 'verified_only');
 
   return (
     <div className="space-y-6">
@@ -153,6 +154,15 @@ export default function BulkJobDetail() {
           {allResults && (
             <button className="btn-secondary" onClick={() => download(downloadPaths.job(job.id))}>
               <Download className="h-4 w-4" /> Download All
+            </button>
+          )}
+          {a.can_download_verified && (
+            <button
+              className="btn-secondary"
+              onClick={() => download(downloadPaths.jobVerified(job.id))}
+              title="Only the deliverable (valid) addresses, from every batch verified so far"
+            >
+              <Download className="h-4 w-4" /> Verified only
             </button>
           )}
         </div>
@@ -362,7 +372,7 @@ export default function BulkJobDetail() {
         <section className="card p-5">
           <h2 className="font-semibold text-slate-900">Job results</h2>
           <ul className="mt-3 divide-y divide-slate-100 text-sm">
-            {[allResults, summaryFile].filter(Boolean).map((f) => (
+            {[allResults, verifiedFile, summaryFile].filter(Boolean).map((f) => (
               <li key={f.id} className="flex items-center justify-between gap-3 py-2">
                 <span className="flex items-center gap-2"><FileText className="h-4 w-4 text-slate-400" />{f.file_name}<span className="text-xs text-slate-400">{formatBytes(f.size_bytes)}{f.row_count != null && ` · ${formatNumber(f.row_count)} rows`}</span></span>
                 <button className="btn-secondary py-1" onClick={() => download(downloadPaths.file(f.id))}><Download className="h-4 w-4" /> Download</button>
@@ -472,7 +482,8 @@ function StatusPanel({ job, busy, onRetrySync }) {
   const failedBatches = job.batches.filter((b) => b.status === 'failed');
   const retryable = failedBatches.some((b) => b.can_retry) || job.actions.can_resume;
   let verification;
-  if (job.provider_status === 'temporarily_unavailable') verification = ['Provider temporarily unavailable', 'text-amber-700'];
+  if (job.provider_status === 'temporarily_unavailable' && job.provider_issue?.category === 'monitor_pending') verification = ['Waiting for the provider report (still checking)', 'text-amber-700'];
+  else if (job.provider_status === 'temporarily_unavailable') verification = ['Provider temporarily unavailable (still checking)', 'text-amber-700'];
   else if (isActiveJob(job.status)) verification = ['In progress', 'text-indigo-700'];
   else if (job.status === 'completed' || job.status === 'completed_with_errors') verification = ['Completed', 'text-emerald-700'];
   else if (job.status === 'failed') verification = ['Stopped (failed)', 'text-red-700'];

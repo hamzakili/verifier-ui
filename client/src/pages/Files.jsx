@@ -17,7 +17,7 @@ export default function Files() {
   const { folderId } = useParams();
   const navigate = useNavigate();
   const toast = useToast();
-  const [state, setState] = useState({ loading: true, error: null, folder: null, subfolders: [], files: [], breadcrumb: [], job: null });
+  const [state, setState] = useState({ loading: true, error: null, folder: null, subfolders: [], files: [], breadcrumb: [], job: null, verifiedJobs: 0 });
   const [creating, setCreating] = useState(false);
   const [renamingJob, setRenamingJob] = useState(null); // job output folder: { id: job id, display_name }
   const [renamingFolder, setRenamingFolder] = useState(null);
@@ -34,10 +34,10 @@ export default function Files() {
     try {
       if (folderId) {
         const r = await api.folder(folderId);
-        setState({ loading: false, error: null, folder: r.folder, subfolders: r.subfolders, files: r.files, breadcrumb: r.breadcrumb, job: r.job });
+        setState({ loading: false, error: null, folder: r.folder, subfolders: r.subfolders, files: r.files, breadcrumb: r.breadcrumb, job: r.job, verifiedJobs: r.verified_only?.job_count ?? 0 });
       } else {
         const r = await api.folders();
-        setState({ loading: false, error: null, folder: null, subfolders: r.folders.filter((f) => !f.parent_folder_id), files: [], breadcrumb: [], job: null });
+        setState({ loading: false, error: null, folder: null, subfolders: r.folders.filter((f) => !f.parent_folder_id), files: [], breadcrumb: [], job: null, verifiedJobs: 0 });
       }
     } catch (err) {
       setState((s) => ({ ...s, loading: false, error: err }));
@@ -118,6 +118,7 @@ export default function Files() {
   ];
 
   const isEmpty = !state.loading && state.subfolders.length === 0 && state.files.length === 0;
+  const downloadVerified = (path) => downloadFromApi(path, 'verified_only.csv').catch((e) => toast.error(e.message));
 
   return (
     <div className="space-y-6">
@@ -138,6 +139,15 @@ export default function Files() {
           {state.folder?.description && <p className="text-sm text-slate-500">{state.folder.description}</p>}
         </div>
         <div className="flex items-center gap-2">
+          {state.folder && !state.folder.is_job_folder && state.verifiedJobs > 0 && (
+            <button
+              className="btn-secondary"
+              onClick={() => downloadVerified(downloadPaths.folderVerified(state.folder.id))}
+              title={`Deliverable (valid) addresses from the ${state.verifiedJobs} bulk job(s) in this folder, in one CSV`}
+            >
+              <Download className="h-4 w-4" /> Verified only
+            </button>
+          )}
           {!state.folder?.is_job_folder && (
             <button className="btn-primary" onClick={() => setCreating(true)}><FolderPlus className="h-4 w-4" /> {state.folder ? 'New Subfolder' : 'Create New Folder'}</button>
           )}
@@ -148,7 +158,17 @@ export default function Files() {
       {state.job && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-3 text-sm">
           <span className="flex items-center gap-2 text-slate-700"><Layers className="h-4 w-4 text-indigo-600" /> Output of bulk job <span className="max-w-[24rem] truncate font-medium text-slate-900">{jobLabel(state.job)}</span> <JobStatusPill status={state.job.status} /></span>
-          <Link to={`/bulk-jobs/${state.job.id}`} className="font-medium text-indigo-700 hover:underline">Open job</Link>
+          <span className="flex items-center gap-3">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 font-medium text-indigo-700 hover:underline"
+              onClick={() => downloadVerified(downloadPaths.jobVerified(state.job.id))}
+              title="Deliverable (valid) addresses only, from every batch"
+            >
+              <Download className="h-4 w-4" /> Verified only
+            </button>
+            <Link to={`/bulk-jobs/${state.job.id}`} className="font-medium text-indigo-700 hover:underline">Open job</Link>
+          </span>
         </div>
       )}
 

@@ -93,6 +93,23 @@ verified for every `db.tx` call).
 6. **Are monitoring failures misclassified?** Yes: they were reported as `provider_job_failed` and counted as
    batch attempts (D3), not as submission failures — no double billing, but jobs failed needlessly.
 
+**Production evidence (checked 2026-12-15).** The only batch that failed with *"MillionVerifier is temporarily
+unavailable (monitor_pending)"* is job `2f1d60…` (created 2026-12-14 16:09 UTC, later cancelled), and every
+`monitor_pending` log line predates the 2026-12-15 03:33 UTC reliability deploy. The old engine counted
+`monitor_pending` as an ordinary tick error and failed the provider job after `MAX_TICK_ERRORS = 10`
+(about four minutes at the ~25 s poll interval). The generic message advised switching to NeverBounce,
+and the batch retry uploaded the file again (job `d1c494…`: provider jobs `cj_8b8…`, then `cj_e19…`).
+That is double billing for one batch. Since the deploy, `monitor_pending` is transient. The same file is
+watched with back-off (up to `PROVIDER_MONITOR_MAX_BACKOFF_MS`) for up to `PROVIDER_MONITOR_MAX_MS`
+(6 h) after the last successful check, and is never uploaded again. If the window runs out, only that
+batch fails, with `provider_job_ref` kept, and Resume / Retry re-attach to the same file. Status-check
+and time-out messages for an already-uploaded file no longer advise switching provider
+(`errors.js monitoringMessage`). Tests cover four cases:
+- `monitor_pending` → in progress → finished, with one upload;
+- the window running out, then resume re-attaching with completed batches and credits preserved;
+- `monitor_pending` while downloading the report;
+- no switching advice after an upload.
+
 ---
 
 ## 5. Implementation plan (minimal changes, no rewrite)

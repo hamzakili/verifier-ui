@@ -172,6 +172,15 @@ export function createFolderService(db) {
     };
   }
 
+  function verifiedExportJobs(ownerId, root) {
+    const { ids } = inspectTree(ownerId, root);
+    return db.all(
+      `SELECT * FROM bulk_verification_jobs WHERE owner_id = ? AND job_folder_id IN (${ids.map(() => '?').join(',')}) ORDER BY created_at, id`,
+      ownerId,
+      ...ids,
+    );
+  }
+
   function insert(ownerId, { name, description = null, parentId = null, isJobFolder = false }) {
     const id = randomUUID();
     const t = now();
@@ -235,7 +244,18 @@ export function createFolderService(db) {
       }
       const j = jobOf(ownerId, f);
       const job = j ? { id: j.id, job_name: j.job_name, display_name: jobDisplayName(j), status: j.status } : null;
-      return { folder: view(ownerId, f), subfolders: children.map((c) => view(ownerId, c)), files, breadcrumb, job };
+      // Bulk jobs whose results are in this folder or below it (for the combined verified-only download).
+      const results_job_count = verifiedExportJobs(ownerId, f).length;
+      return { folder: view(ownerId, f), subfolders: children.map((c) => view(ownerId, c)), files, breadcrumb, job, verified_only: { job_count: results_job_count } };
+    },
+
+    /**
+     * The jobs whose verified records a folder's verified-only download combines: every bulk job whose
+     * results folder is this folder or inside it (owner-scoped; deleted folders excluded), oldest first.
+     */
+    verifiedExportJobs(ownerId, id) {
+      const f = requireOwned(ownerId, id);
+      return { folder: f, jobs: verifiedExportJobs(ownerId, f) };
     },
 
     /**

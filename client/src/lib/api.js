@@ -156,5 +156,8 @@ export async function downloadFromApi(path, fallbackName = 'download.csv') {
 export const downloadPaths = {
   batch: (jobId, batchId) => `/api/bulk-verification/jobs/${encodeURIComponent(jobId)}/batches/${encodeURIComponent(batchId)}/download`,
   job: (jobId) => `/api/bulk-verification/jobs/${encodeURIComponent(jobId)}/download`,
+  // Deliverable (valid) records only: one job, or every job whose results are in a folder.
+  jobVerified: (jobId) => `/api/bulk-verification/jobs/${encodeURIComponent(jobId)}/download/verified-only`,
+  folderVerified: (folderId) => `/api/verification-folders/${encodeURIComponent(folderId)}/download/verified-only`,
   file: (fileId) => `/api/verification-files/${encodeURIComponent(fileId)}/download`,
 };

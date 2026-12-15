@@ -9,7 +9,8 @@
 import express from 'express';
 import { ApiError } from '../errors.js';
 import { BATCH_SIZES, planBatches } from './importer.js';
-import { isGeneratedFileName } from './exporter.js';
+import { VERIFIED_ONLY_FILE, buildCombinedVerifiedCsv, buildVerifiedOnlyCsv, isGeneratedFileName } from './exporter.js';
+import { jobDisplayName } from './naming.js';
 
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -18,7 +19,7 @@ function contentDisposition(name) {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
-export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter, requestedMode, logger = console }) {
+export function createBulkRouter({ jobs, folders, storage, db, resolveOwner, limiter, requestedMode, logger = console }) {
   const r = express.Router();
 
   r.use((req, res, next) => {
@@ -60,6 +61,16 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
       s.pipe(res);
     });
   }
+  /** A CSV built on request (never stored), with the same headers as stored downloads. */
+  function sendCsv(res, buffer, downloadName, rowCount) {
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', contentDisposition(downloadName));
+    res.setHeader('Content-Length', String(buffer.length));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Row-Count', String(rowCount));
+    res.end(buffer);
+  }
   const jobFileName = (jobId, ownerId, fileName) => {
     if (!isGeneratedFileName(fileName)) return fileName; // renamed by its owner: download under that exact name
     const job = jobs.requireJob(ownerId, jobId);
@@ -68,6 +79,15 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
   };
 
   // ------------------------------------------------------------ folders & files
+
+  // Verified-only CSV combining every bulk job whose results are in this folder or below it.
+  r.get('/verification-folders/:id/download/verified-only', (req, res) => {
+    const { folder, jobs: list } = folders.verifiedExportJobs(req.ownerId, req.params.id);
+    if (!list.length) throw new ApiError(404, 'no_verification_jobs', 'This folder does not contain results of any bulk verification job.');
+    const { buffer, rowCount } = buildCombinedVerifiedCsv(db, list, jobDisplayName);
+    const base = folder.folder_name.replace(/[^\p{L}\p{N}._ -]+/gu, '_').trim().slice(0, 80) || 'folder';
+    sendCsv(res, buffer, `${base}_${VERIFIED_ONLY_FILE}`, rowCount);
+  });
 
   r.get('/verification-folders', (req, res) => {
     const includeJobFolders = req.query.include_job_folders !== 'false';
@@ -224,6 +244,21 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
     asyncRoute(async (req, res) => {
       const f = jobs.batchFile(req.ownerId, req.params.id, req.params.batchId);
       await sendFile(res, f, jobFileName(req.params.id, req.ownerId, f.file_name));
+    }),
+  );
+
+  // Verified-only CSV of one job (deliverable records only, all batches).
+  r.get(
+    '/bulk-verification/jobs/:id/download/verified-only',
+    asyncRoute(async (req, res) => {
+      const { job, file } = jobs.verifiedOnly(req.ownerId, req.params.id);
+      if (file && (await storage.exists(file.storage_key))) {
+        if (file.row_count != null) res.setHeader('X-Row-Count', String(file.row_count));
+        await sendFile(res, file, jobFileName(job.id, req.ownerId, file.file_name));
+        return;
+      }
+      const { buffer, rowCount } = buildVerifiedOnlyCsv(db, job);
+      sendCsv(res, buffer, jobFileName(job.id, req.ownerId, VERIFIED_ONLY_FILE), rowCount);
     }),
   );
 

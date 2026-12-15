@@ -393,7 +393,7 @@ test('unfinished records: job completes with errors; batch retry re-verifies onl
     assert.deepEqual(engine.state.calls[1].emails, ['user3@example.com']);
     assert.equal(second.batches[0].output_file.id, fileId, 'same file record, regenerated in place');
     const files = t.bulk.db.get('SELECT COUNT(*) n FROM verification_files WHERE job_id = ?', job.id).n;
-    assert.equal(files, 3, 'no duplicate export files');
+    assert.equal(files, 4, 'no duplicate export files (batch, all_results, verified_only, summary)');
     const results = await t.api.get(`/bulk-verification/jobs/${job.id}/batches/${first.batches[0].id}?limit=5`);
     assert.equal(results.body.results.length, 5);
     assert.equal(results.body.results[2].processing_status, 'completed');
@@ -459,7 +459,7 @@ test('restart: in-flight batch is re-attached to its provider job; completed bat
     assert.equal(engineB.state.calls[0].rawId, 'raw_2');
     assert.equal(engineB.state.calls[0].emails.length, 100);
     assert.equal(final.batches[0].output_file.id, firstFile);
-    assert.equal(b.bulk.db.get('SELECT COUNT(*) n FROM verification_files WHERE job_id = ?', job.id).n, 4);
+    assert.equal(b.bulk.db.get('SELECT COUNT(*) n FROM verification_files WHERE job_id = ?', job.id).n, 5); // 2 batches + all_results, verified_only, summary
   } finally {
     await b.close();
   }
@@ -478,7 +478,7 @@ test('recovery after an interruption while saving: re-exports without verifying 
     const final = await t.waitFor(job.id, (j) => j.status === 'completed');
     assert.equal(final.batches[1].status, 'completed');
     assert.equal(engine.state.calls.length, 2);
-    assert.equal(t.bulk.db.get('SELECT COUNT(*) n FROM verification_files WHERE job_id = ?', job.id).n, 4);
+    assert.equal(t.bulk.db.get('SELECT COUNT(*) n FROM verification_files WHERE job_id = ?', job.id).n, 5); // 2 batches + all_results, verified_only, summary
   } finally {
     await t.close();
   }

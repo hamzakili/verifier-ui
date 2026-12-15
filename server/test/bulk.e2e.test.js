@@ -153,7 +153,7 @@ test('mock sandbox: real engine, no stubs', { timeout: 90_000 }, async () => {
     assert.equal(job.counts.verified, 120);
     assert.equal(job.counts.disposable, 1);
     assert.ok(job.counts.invalid >= 1);
-    assert.equal(job.files.length, 2);
+    assert.equal(job.files.length, 3); // all_results, verified_only, summary
     // Simulated results are labelled as such in the export.
     const csvText = await (await fetch(`${base}/bulk-verification/jobs/${job.id}/download`)).text();
     const rows = Papa.parse(csvText.replace(/^﻿/, ''), { header: true, skipEmptyLines: true }).data;

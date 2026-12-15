@@ -268,13 +268,13 @@ test('parent folders: delete a parent with nested folders and finished jobs; job
     const bobs = await t.folder('12.14.26', { owner: 'bob' });
 
     const doomed = t.bulk.db.all('SELECT id FROM verification_files WHERE job_id IN (?, ?)', jobP.id, jobC.id).map((f) => [f.id, t.stored(f.id)]);
-    assert.equal(doomed.length, 4 + 3, 'two batches + 2 job files, one batch + 2 job files');
+    assert.equal(doomed.length, 5 + 4, 'two batches + 3 job files, one batch + 3 job files');
     const kept = t.bulk.db.all('SELECT id FROM verification_files WHERE job_id = ?', jobO.id).map((f) => [f.id, t.stored(f.id)]);
 
     const check = (await t.api.get(`/verification-folders/${parent.id}/delete-check`)).body;
     assert.deepEqual(
       [check.can_delete, check.subfolder_count, check.file_count, check.finished_job_count, check.jobs.length],
-      [true, 4, 7, 2, 2], // sample, notes and two job folders
+      [true, 4, 9, 2, 2], // sample, notes and two job folders
     );
     assert.ok(check.total_bytes > 0);
 
@@ -284,7 +284,7 @@ test('parent folders: delete a parent with nested folders and finished jobs; job
 
     const ok = await t.api.del(`/verification-folders/${parent.id}?recursive=true`);
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
-    assert.deepEqual([ok.body.deleted_folders, ok.body.deleted_files, ok.body.jobs_kept, ok.body.storage_cleanup], [5, 7, 2, 'done']);
+    assert.deepEqual([ok.body.deleted_folders, ok.body.deleted_files, ok.body.jobs_kept, ok.body.storage_cleanup], [5, 9, 2, 'done']);
 
     // Gone for the owner: listing, detail, delete-check, rename, and as a parent or destination.
     const names = (await t.api.get('/verification-folders')).body.folders.map((f) => f.id);
@@ -471,7 +471,7 @@ test('files: delete removes exactly that file (record and stored bytes); other f
     assert.equal((await t.api.raw(`/bulk-verification/jobs/${job.id}/download`)).status, 200, 'all_results still available');
     const listing = (await t.api.get(`/verification-folders/${job.job_folder.id}`)).body.files.map((f) => f.id);
     assert.equal(listing.includes(b1), false);
-    assert.equal(listing.length, 3);
+    assert.equal(listing.length, 4); // batch 2, all_results, verified_only, summary
   } finally {
     await t.close();
   }

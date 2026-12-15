@@ -24,7 +24,7 @@
  * limits. Concurrent SINGLE checks of the same email share one provider call (a request, not a job).
  */
 import { randomUUID, createHash } from 'node:crypto';
-import { ApiError, unconfirmedSubmission, classifyProviderError, backoffDelay } from './errors.js';
+import { ApiError, unconfirmedSubmission, classifyProviderError, backoffDelay, monitoringMessage } from './errors.js';
 import { normalizeEmail, toRegistryPayload, fromRegistryRecord, isUsable, availableFlagsFor } from './services/registryMapping.js';
 import { createSaveQueue } from './services/registrySaveQueue.js';
 import { providerFailureCode } from './verification.js';
@@ -417,7 +417,7 @@ export function createCentralVerification({ service, store, options = {}, timing
         failing: true,
         errors: job.errors,
         category: c.category,
-        lastError: err.message,
+        lastError: monitoringMessage(err.message),
         lastErrorCode: err.code ?? null,
         since: new Date(job.lastOkAt).toISOString(),
         lastErrorAt: new Date().toISOString(),
@@ -426,7 +426,7 @@ export function createCentralVerification({ service, store, options = {}, timing
         log('error', 'provider_monitor_timeout', fields);
         finish(
           job,
-          `Could not get the status of the provider job for ${Math.round((Date.now() - job.lastOkAt) / 60_000)} minutes (${err.message}). ` +
+          `Could not get the status of the provider job for ${Math.round((Date.now() - job.lastOkAt) / 60_000)} minutes (${monitoringMessage(err.message)}). ` +
             'The provider job was not submitted again; retry later to re-attach to it.',
           'monitor_timeout',
           504,

@@ -125,6 +125,10 @@ function installMillionVerifier(behaviour = {}) {
       }
       if (u.pathname.endsWith('/download')) {
         calls.download += 1;
+        const n = (infoCalls.get(`dl:${id}`) || 0) + 1;
+        infoCalls.set(`dl:${id}`, n);
+        const custom = behaviour.download?.(id, n, emails);
+        if (custom) return custom;
         return new Response(Papa.unparse({ fields: ['email', 'result', 'free', 'role'], data: emails.map((e) => [e, 'ok', 'no', 'no']) }), { headers: { 'content-type': 'text/csv' } });
       }
     }
@@ -447,6 +451,115 @@ test('provider: monitor_pending with the real engine + registry — job complete
     assert.equal(store.records.size, 120);
     const done = await t.job(j);
     assert.deepEqual([done.registry_sync.status, done.registry_sync.synced, done.registry_sync.pending], ['completed', 120, 0]);
+  } finally {
+    mv.restore();
+    await t.close();
+  }
+});
+
+test('provider: monitor_pending -> in progress -> finished: the batch follows the file through every state with one upload', async () => {
+  // MillionVerifier answers monitor_pending (3x), then reports the file in progress (3x), then finished.
+  const mv = installMillionVerifier({
+    fileinfo: (id, n, emails) => (n <= 3 ? mvError('monitor_pending') : n <= 6 ? mvStatus(id, 'in_progress', emails) : null),
+  });
+  const t = await startApp({ engine: null });
+  try {
+    const j = await t.newJob('a', { n: 80, batch: 100 });
+    const seen = new Set();
+    const f = await t.waitFor(j, (x) => {
+      if (x.provider_status) seen.add(x.provider_status);
+      const b = x.batches?.[0];
+      if (b?.monitor?.failing) seen.add(`monitor:${b.monitor.category}`);
+      return finished(x);
+    });
+    assert.equal(f.status, 'completed', JSON.stringify(f.batches.map((b) => b.error_message)));
+    assert.equal(mv.calls.upload, 1, 'never uploaded again');
+    assert.ok(mv.calls.fileinfo >= 7, 'polled through monitor_pending and in_progress');
+    assert.equal(f.counts.verified, 80);
+    assert.equal(f.credits_used, 80, 'credits counted once');
+    assert.equal(f.batches[0].attempt_count, 1, 'monitor_pending did not consume batch attempts');
+    assert.equal(f.batches[0].error_message, null);
+    assert.equal(f.provider_status, null, 'no provider warning once finished');
+  } finally {
+    mv.restore();
+    await t.close();
+  }
+});
+
+test('provider: monitor_pending past the monitoring window fails only that batch; resume re-attaches to the SAME file, keeps completed batches, no extra credits', async () => {
+  let stuck = true;
+  // Batch 1 (file 901) finishes normally; batch 2 (file 902) keeps answering monitor_pending.
+  const mv = installMillionVerifier({ fileinfo: (id) => (stuck && id === '902' ? mvError('monitor_pending') : null) });
+  const t = await startApp({ engine: null, centralTiming: { monitorMaxMs: 150 }, runner: { monitorMaxMs: 150 } });
+  try {
+    const j = await t.newJob('a', { n: 150, batch: 100 });
+    const failed = await t.waitFor(j, finished);
+    assert.equal(failed.status, 'failed');
+    const [b1, b2] = failed.batches;
+    assert.equal(b1.status, 'completed');
+    assert.equal(b2.status, 'failed');
+    assert.equal(b2.error_kind, 'provider_monitoring');
+    assert.match(b2.error_message, /not submitted again/);
+    assert.doesNotMatch(b2.error_message, /switch to NeverBounce/, 'never advises paying twice');
+    assert.equal(b2.provider_job_ref, '902', 'provider file reference kept for re-attaching');
+    assert.equal(mv.calls.upload, 2);
+    assert.equal(failed.credits_used, 100, 'only the finished batch is charged');
+    assert.equal(failed.actions.can_resume, true);
+
+    const db = t.bulk.db;
+    const b1Leads = db.all('SELECT id, verification_status, verified_at, verification_result_json FROM bulk_verification_job_leads WHERE batch_id = ? ORDER BY id', b1.id);
+    const b1File = db.get('SELECT id, sha256 FROM verification_files WHERE id = ?', b1.output_file.id);
+
+    stuck = false; // MillionVerifier can report on file 902 again
+    const r = await t.api.post(`/bulk-verification/jobs/${j.id}/resume`);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const done = await t.waitFor(j, (x) => x.status === 'completed');
+    assert.equal(mv.calls.upload, 2, 'resume re-attached to file 902: no new upload, no second charge');
+    assert.equal(done.credits_used, 150);
+    assert.equal(done.counts.verified, 150);
+    assert.deepEqual(db.all('SELECT id, verification_status, verified_at, verification_result_json FROM bulk_verification_job_leads WHERE batch_id = ? ORDER BY id', b1.id), b1Leads, 'completed records untouched');
+    assert.deepEqual(db.get('SELECT id, sha256 FROM verification_files WHERE id = ?', b1.output_file.id), b1File, 'batch 1 file kept as it was');
+    assert.equal(done.batches[1].provider_job_ref, null, 'reference cleared once its results are saved (never re-attached again)');
+  } finally {
+    mv.restore();
+    await t.close();
+  }
+});
+
+test('provider: messages about an already-submitted file never advise switching to NeverBounce (that would pay twice)', async () => {
+  const mv = installMillionVerifier({ fileinfo: () => new Response('upstream down', { status: 503 }) });
+  const t = await startApp({ engine: null, centralTiming: { monitorMaxMs: 300 }, runner: { monitorMaxMs: 300 } });
+  try {
+    const j = await t.newJob('a', { n: 20, batch: 100 });
+    const issues = [];
+    const f = await t.waitFor(j, (x) => {
+      if (x.provider_issue) issues.push(x.provider_issue.lastError);
+      return finished(x);
+    });
+    assert.equal(f.status, 'failed');
+    assert.ok(issues.length > 0, 'the page showed the status-check problem while it was retried');
+    for (const m of [...issues, f.batches[0].error_message, f.error_message]) {
+      assert.doesNotMatch(String(m), /switch to NeverBounce/i, m);
+    }
+    assert.match(f.batches[0].error_message, /HTTP 503/);
+    assert.equal(f.batches[0].provider_job_ref, '901', 'Retry re-attaches to the same file');
+    assert.equal(mv.calls.upload, 1);
+  } finally {
+    mv.restore();
+    await t.close();
+  }
+});
+
+test('provider: monitor_pending while downloading the finished report is retried; nothing is uploaded again', async () => {
+  const mv = installMillionVerifier({ download: (id, n) => (n <= 2 ? mvError('monitor_pending') : null) });
+  const t = await startApp({ engine: null });
+  try {
+    const j = await t.newJob('a', { n: 60, batch: 100 });
+    const f = await t.waitFor(j, finished);
+    assert.equal(f.status, 'completed', JSON.stringify(f.batches.map((b) => b.error_message)));
+    assert.equal(mv.calls.upload, 1);
+    assert.equal(mv.calls.download, 3);
+    assert.equal(f.credits_used, 60);
   } finally {
     mv.restore();
     await t.close();
@@ -934,7 +1047,7 @@ test('files: 1,000 leads with duplicates — every exported row matches its stor
     assert.ok(all.slice(800).every((r) => /^Duplicate of row \d+\./.test(r.verification_reason)));
 
     const folder = await t.api.get(`/verification-folders/${f.job_folder.id}`);
-    assert.equal(folder.body.files.length, 4 + 2, '4 batch files + all_results + summary');
+    assert.equal(folder.body.files.length, 4 + 3, '4 batch files + all_results + verified_only + summary');
     assert.equal(f.job_folder.path.startsWith(f.destination_folder.path), true);
   } finally {
     await t.close();

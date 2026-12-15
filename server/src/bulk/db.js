@@ -154,7 +154,7 @@ const MIGRATIONS = [
         folder_id    TEXT NOT NULL REFERENCES verification_folders(id) ON DELETE RESTRICT,
         job_id       TEXT REFERENCES bulk_verification_jobs(id) ON DELETE CASCADE,
         batch_id     TEXT REFERENCES bulk_verification_batches(id) ON DELETE CASCADE,
-        kind         TEXT NOT NULL,                 -- batch | summary | all_results
+        kind         TEXT NOT NULL,                 -- batch | summary | all_results | verified_only
         file_name    TEXT NOT NULL,
         storage_key  TEXT NOT NULL UNIQUE,          -- private, relative to the storage root
         size_bytes   INTEGER NOT NULL,

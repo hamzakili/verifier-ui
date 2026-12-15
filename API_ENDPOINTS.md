@@ -423,9 +423,12 @@ Errors:
 `{ "success": true, "folders": [folder, …] }`. The list is flat; build the tree from `parent_folder_id`. Add `?include_job_folders=false` to hide job output folders.
 
 ### `GET /verification-folders/{id}`
-`{ "success": true, "folder": {…}, "subfolders": [...], "files": [{ "id", "kind", "file_name", "size_bytes", "row_count", "job_id", "batch_id", … }], "breadcrumb": [{ "id", "folder_name" }], "job": { "id", "job_name", "status" } | null }`
+`{ "success": true, "folder": {…}, "subfolders": [...], "files": [{ "id", "kind", "file_name", "size_bytes", "row_count", "job_id", "batch_id", … }], "breadcrumb": [{ "id", "folder_name" }], "job": { "id", "job_name", "status" } | null, "verified_only": { "job_count" } }`
 
-`kind` is one of `batch`, `summary` or `all_results`.
+`kind` is one of `batch`, `summary`, `all_results` or `verified_only`. `verified_only.job_count` is the number of bulk jobs whose results are in this folder or below it (what the folder's verified-only download combines).
+
+### `GET /verification-folders/{id}/download/verified-only`
+One CSV combining the verified (deliverable) records of every bulk job whose results folder is this folder or inside it, owner-scoped. Columns: the union of the jobs' columns (first seen first), then `source_job` (the job's display name). An address verified by several jobs appears once, with its most recent verification. Downloaded as `<folder name>_verified_only.csv`; built on request from the stored results, never stored. 404 `no_verification_jobs` when the folder holds no job results; 404 for unknown or foreign folders.
 
 ### `PATCH /verification-folders/{id}`
 Body: `{ "folder_name": "Key Accounts", "description": "optional" }`. Renames the folder and keeps its id, contents and job links; paths update everywhere. `description` keeps its value when omitted. Returns `{ "success": true, "folder": {…} }`. Errors: 422 `invalid_folder_name`, 409 `folder_exists` (same name in the same parent, case-insensitive), 409 `job_folder_rename_not_allowed` (a job's output folder: rename the job with `PATCH /bulk-verification/jobs/{id}` instead), 404 for unknown or foreign folders.
@@ -552,6 +555,8 @@ Invalid transitions return 409 `invalid_transition`. Retry also returns 409 `not
 
 ### Downloads
 `GET …/jobs/{id}/batches/{batchId}/download` returns the batch CSV, and `GET …/jobs/{id}/download` returns `all_results.csv`. Before the file exists, both return 409 `file_not_ready`.
+
+`GET …/jobs/{id}/download/verified-only` returns the job's **verified-only** CSV: only records whose `verification_status` is `valid` (MillionVerifier `ok`, NeverBounce `valid`), from every batch. Catch-all, unknown, disposable, invalid, failed and unverified records, rows without an email or with a malformed email, and duplicate rows of the same address are left out. Columns are the same as `all_results.csv`, in original row order. When nothing is verified the file has the header row only. A finished job serves its saved `verified_only.csv` (it appears in Folders / Files next to the other outputs; a renamed file keeps its name). Otherwise the file is built from the stored results: for a job still running (batches verified so far), a job finished before this export existed, or a job whose file or folder was deleted. The response carries `X-Row-Count`. `actions.can_download_verified` is true once any record has been verified.
 
 **Output columns:** every imported column, followed by `verification_status`, `verification_reason`, `verified_at`, `provider`, `is_valid`, `is_disposable`, `is_catch_all`, `is_role_based`, `is_free_email`, `suggested_correction` and `from_registry`. Imported columns with the same name are kept, and the added column gets a `_result` suffix. In mock mode, `provider` reads e.g. `MillionVerifier (mock sandbox)`.
 

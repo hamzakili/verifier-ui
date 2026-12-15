@@ -218,6 +218,8 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         can_resume: ['paused', 'pausing', 'failed'].includes(status) && !resultsFolderDeleted,
         can_cancel: ['draft', 'queued', 'processing', 'pausing', 'paused', 'failed'].includes(status),
         can_download: files.some((f) => f.kind === 'all_results') || views.some((b) => b.output_file),
+        // Built from the stored results, so it is available as soon as any record has been verified.
+        can_download_verified: job.verified_count > 0,
         can_retry_registry_sync: registry.failed > 0,
       },
       ...(withBatches ? { batches: views } : {}),
@@ -653,6 +655,19 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       const f = b.output_file_id && db.get('SELECT * FROM verification_files WHERE id = ? AND owner_id = ?', b.output_file_id, ownerId);
       if (!f) throw new ApiError(409, 'file_not_ready', 'This batch has no saved results yet.');
       return f;
+    },
+
+    /**
+     * Verified-only download of one job: the saved verified_only.csv when the job has finished (it
+     * may have been renamed), otherwise built now from the stored results (jobs still running, jobs
+     * finished before this export existed, or whose file / folder was deleted). Never contacts a provider.
+     */
+    verifiedOnly(ownerId, jobId) {
+      const job = requireJob(ownerId, jobId);
+      const saved = TERMINAL.includes(job.status)
+        ? db.get("SELECT * FROM verification_files WHERE job_id = ? AND owner_id = ? AND kind = 'verified_only'", job.id, ownerId)
+        : null;
+      return { job, file: saved || null };
     },
 
     jobFile(ownerId, jobId) {

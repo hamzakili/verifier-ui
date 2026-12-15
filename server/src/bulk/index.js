@@ -64,7 +64,7 @@ export function createBulkModule({ config, central: realCentral, service, provid
     logger,
   });
   jobs.attachRunner(runner);
-  const router = createBulkRouter({ jobs, folders, storage, resolveOwner: options.resolveOwner || defaultResolveOwner, limiter, requestedMode, logger });
+  const router = createBulkRouter({ jobs, folders, storage, db, resolveOwner: options.resolveOwner || defaultResolveOwner, limiter, requestedMode, logger });
 
   return {
     db,
