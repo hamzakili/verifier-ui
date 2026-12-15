@@ -125,7 +125,7 @@ export default function BulkJobDetail() {
             </div>
             <div><dt className="inline">Created </dt><dd className="inline text-slate-700">{formatDateTime(job.created_at)}</dd></div>
             <div><dt className="inline">Source </dt><dd className="inline text-slate-700">{job.source_filename}</dd></div>
-            <div><dt className="inline">Destination </dt><dd className="inline text-slate-700" title={job.job_folder?.path}>{job.destination_folder ? `${job.destination_folder.path} / ${jobLabel(job)}` : job.job_folder?.path}</dd></div>
+            <div><dt className="inline">Destination </dt><dd className="inline text-slate-700" title={job.job_folder?.path}>{job.results_folder_deleted ? <span className="text-slate-500">Results folder deleted (verification results are kept)</span> : job.destination_folder ? `${job.destination_folder.path} / ${jobLabel(job)}` : job.job_folder?.path}</dd></div>
             <div><dt className="inline">Provider </dt><dd className="inline text-slate-700">{job.configuration.provider_name} · {job.configuration.mode === 'live' ? 'Live' : 'Mock'}</dd></div>
           </dl>
         </div>

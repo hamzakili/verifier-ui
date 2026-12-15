@@ -156,3 +156,26 @@ export function validateJobName(raw) {
   if (name.length > MAX_JOB_NAME) return `Job names can be at most ${MAX_JOB_NAME} characters.`;
   return null;
 }
+
+const FORBIDDEN_NAME_CHARS = /[\u0000-\u001f\u007f\\/:*?"<>|]/;
+
+/** Client-side check matching the server's folder-name rules; returns an error message or null. */
+export function validateFolderNameInput(raw) {
+  const name = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return 'Enter a folder name.';
+  if (name.length > 80) return 'Folder names can be at most 80 characters.';
+  if (FORBIDDEN_NAME_CHARS.test(name) || name === '.' || name === '..') return 'Folder names cannot contain / \\ : * ? " < > | or control characters.';
+  return null;
+}
+
+/** File rename input -> { name (".csv" added when missing), error }. Mirrors the server's rules. */
+export function normalizeFileNameInput(raw) {
+  let name = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!name) return { name, error: 'Enter a file name.' };
+  if (FORBIDDEN_NAME_CHARS.test(name)) return { name, error: 'File names cannot contain / \\ : * ? " < > | or control characters.' };
+  if (!/\.csv$/i.test(name)) name = `${name}.csv`;
+  if (name.startsWith('.')) return { name, error: 'Enter a file name.' };
+  if (name.length > 120) return { name, error: 'File names can be at most 120 characters.' };
+  return { name, error: null };
+}
+

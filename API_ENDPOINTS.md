@@ -427,8 +427,26 @@ Errors:
 
 `kind` is one of `batch`, `summary` or `all_results`.
 
-### `DELETE /verification-folders/{id}`
-Only empty folders that no job uses can be deleted. Otherwise the response is 409 `folder_not_empty` or `folder_in_use`.
+### `PATCH /verification-folders/{id}`
+Body: `{ "folder_name": "Key Accounts", "description": "optional" }`. Renames the folder and keeps its id, contents and job links; paths update everywhere. `description` keeps its value when omitted. Returns `{ "success": true, "folder": {…} }`. Errors: 422 `invalid_folder_name`, 409 `folder_exists` (same name in the same parent, case-insensitive), 409 `job_folder_rename_not_allowed` (a job's output folder: rename the job with `PATCH /bulk-verification/jobs/{id}` instead), 404 for unknown or foreign folders.
+
+### `GET /verification-folders/{id}/delete-check`
+What deleting the folder would remove, so it can be explained before confirming: `{ "success": true, "folder": {…}, "subfolder_count", "file_count", "total_bytes", "jobs": [{ "id", "display_name", "status", "role": "destination" | "results", "finished" }], "finished_job_count", "can_delete", "reason" }`. Counts include everything below the folder, at every level. `can_delete` is false only when a job that has not finished (draft, queued, processing, pausing, paused, failed, cancelling) uses the folder or a folder inside it; `reason` explains which.
+
+### `DELETE /verification-folders/{id}[?recursive=true]`
+Works at any level, including a top-level (parent) folder. An empty folder is deleted directly. A folder with subfolders or files returns 409 `folder_not_empty` unless `?recursive=true` is sent; then it is deleted together with everything inside it (the files' records first, in one transaction, then their stored data). Only the owner's folder and its own descendants are touched.
+
+- A job that has not finished and uses the folder or anything inside it (as destination or results folder) blocks the delete: 409 `folder_in_use`, and nothing is deleted.
+- Finished jobs (`completed`, `completed_with_errors`, `cancelled`) that used the tree keep their job record, counts and verification results. Their result files are deleted. Their folders are marked deleted (hidden everywhere, returning 404) instead of being removed, because the job record must keep pointing at a folder. Such a job then shows `results_folder_deleted: true` and `destination_folder`/`job_folder: null`, and resume or batch retry returns 409 `results_folder_deleted`.
+- The name of a deleted folder can be used again.
+
+Returns `{ "success": true, "deleted_folders", "deleted_files", "jobs_kept", "storage_cleanup": "done" | "partial" }`. `partial` means some stored data could not be removed; it is logged and is no longer reachable.
+
+### `PATCH /verification-files/{id}`
+Body: `{ "file_name": "Q4 Results" }`. Renames a result file; `.csv` is added when missing. Only the name changes: contents, storage, folder, job and batch links stay. A renamed file downloads under exactly this name (generated names are prefixed with the job name), and keeps it when a batch retry regenerates the file. Errors: 422 `invalid_file_name` (empty, `/ \ : * ? " < > |`, leading dot, over 120 characters, or a reserved generated name such as `all_results.csv`), 409 `file_exists` (same name in the folder, case-insensitive), 404 for unknown or foreign files.
+
+### `DELETE /verification-files/{id}`
+Deletes one result file (record, then stored data). The job keeps its verification results; the batch simply has no file to download until it is retried. While the file's job is `queued`, `processing`, `pausing` or `cancelling` the response is 409 `file_in_use`. Returns `{ "success": true, "file": { "id", "file_name" }, "storage_cleanup": "done" | "partial" }`.
 
 ### `GET /verification-files/{id}/download`
 Returns the CSV (`text/csv; charset=utf-8`, UTF-8 BOM, CRLF) as an attachment. Returns 404 for unknown or foreign files, and 410 `file_missing` if the stored file was removed from disk.

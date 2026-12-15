@@ -147,11 +147,14 @@ export function createJobService({ db, folders, providers, resolveMode, registry
   function jobView(job, { withBatches = false } = {}) {
     const live = runner?.liveProgress();
     const batches = db.all('SELECT * FROM bulk_verification_batches WHERE job_id = ? ORDER BY batch_number', job.id);
-    const views = batches.map((b) => batchView(b, live));
-    const processed = views.reduce((n, b) => n + b.processed_count, 0);
-    const conf = JSON.parse(job.configuration_json);
     const dest = folders.find(job.owner_id, job.destination_folder_id);
     const jobFolder = job.job_folder_id ? folders.find(job.owner_id, job.job_folder_id) : null;
+    // The owner deleted the folder holding this (finished) job's results: the job and its verification
+    // results stay, but nothing can be exported again, so it cannot be resumed or retried.
+    const resultsFolderDeleted = Boolean(job.job_folder_id && !jobFolder);
+    const views = batches.map((b) => batchView(b, live)).map((v) => (resultsFolderDeleted ? { ...v, can_retry: false } : v));
+    const processed = views.reduce((n, b) => n + b.processed_count, 0);
+    const conf = JSON.parse(job.configuration_json);
     const current = views.find((b) => ['processing', 'saving', 'retrying'].includes(b.status)) || (ACTIVE_STATUSES.includes(job.status) ? views.find((b) => b.status === 'pending') : null);
     const files = db.all("SELECT * FROM verification_files WHERE job_id = ? AND kind != 'batch' ORDER BY kind", job.id).map(fileView);
     const status = job.status;
@@ -170,6 +173,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       email_column: job.email_column,
       destination_folder: dest ? { id: dest.id, folder_name: dest.folder_name, path: folders.pathOf(job.owner_id, dest) } : null,
       job_folder: jobFolder ? { id: jobFolder.id, folder_name: jobFolder.folder_name, path: folders.pathOf(job.owner_id, jobFolder) } : null,
+      results_folder_deleted: resultsFolderDeleted,
       total_imported: job.total_imported,
       total_eligible: job.total_eligible,
       total_duplicates: job.total_duplicates,
@@ -211,13 +215,20 @@ export function createJobService({ db, folders, providers, resolveMode, registry
       actions: {
         can_start: status === 'draft',
         can_pause: ['queued', 'processing'].includes(status),
-        can_resume: ['paused', 'pausing', 'failed'].includes(status),
+        can_resume: ['paused', 'pausing', 'failed'].includes(status) && !resultsFolderDeleted,
         can_cancel: ['draft', 'queued', 'processing', 'pausing', 'paused', 'failed'].includes(status),
         can_download: files.some((f) => f.kind === 'all_results') || views.some((b) => b.output_file),
         can_retry_registry_sync: registry.failed > 0,
       },
       ...(withBatches ? { batches: views } : {}),
     };
+  }
+
+  /** Resuming or retrying writes files into the job's results folder; refuse once the owner deleted it. */
+  function requireResultsFolder(job) {
+    if (job.job_folder_id && !folders.find(job.owner_id, job.job_folder_id)) {
+      throw new ApiError(409, 'results_folder_deleted', "This job's results folder was deleted, so the job cannot be resumed or retried. Its verification results are kept.");
+    }
   }
 
   function requireJob(ownerId, jobId) {
@@ -548,6 +559,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         return jobView(requireJob(ownerId, jobId), { withBatches: true });
       }
       if (!['paused', 'failed'].includes(job.status)) throw new ApiError(409, 'invalid_transition', `A ${job.status.replace(/_/g, ' ')} job cannot be resumed.`);
+      requireResultsFolder(job);
       db.tx(() => {
         // Failed batches are retried from their unfinished records; completed records are kept.
         for (const b of db.all("SELECT * FROM bulk_verification_batches WHERE job_id = ? AND status = 'failed'", job.id)) {
@@ -588,6 +600,7 @@ export function createJobService({ db, folders, providers, resolveMode, registry
         if (b.retry_count >= MAX_BATCH_RETRIES) throw new ApiError(409, 'retry_limit_reached', `This batch has been retried ${MAX_BATCH_RETRIES} times; it cannot be retried again.`);
         throw new ApiError(409, 'nothing_to_retry', 'Only failed batches, or completed batches with failed records, can be retried.');
       }
+      requireResultsFolder(job);
       db.tx(() => {
         const t = now();
         db.run("UPDATE bulk_verification_job_leads SET processing_status = 'pending', error_message = NULL, updated_at = ? WHERE batch_id = ? AND processing_status = 'failed'", t, b.id);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFolderTree, filterFolderTree, batchDisplayStatus, isActiveJob, formatBytes, formatDuration, JOB_STATUS_META, BATCH_STATUS_META, batchProviderNote, REGISTRY_SYNC_META, jobLabel, folderLabel, validateJobName } from './bulkJobs.js';
+import { buildFolderTree, filterFolderTree, batchDisplayStatus, isActiveJob, formatBytes, formatDuration, JOB_STATUS_META, BATCH_STATUS_META, batchProviderNote, REGISTRY_SYNC_META, jobLabel, folderLabel, validateJobName, validateFolderNameInput, normalizeFileNameInput } from './bulkJobs.js';
 
 const folders = [
   { id: 'c', folder_name: 'Client B', parent_folder_id: 'a' },
@@ -68,4 +68,15 @@ test('validateJobName rejects empty and over-long names', () => {
   assert.match(validateJobName(''), /Enter a name/);
   assert.match(validateJobName('x'.repeat(121)), /at most 120/);
   assert.equal(validateJobName('x'.repeat(120)), null);
+});
+
+test('validateFolderNameInput mirrors the server rules', () => {
+  assert.equal(validateFolderNameInput('  Key Accounts '), null);
+  for (const bad of ['', '   ', 'a/b', '../etc', 'a\\b', '..', 'x'.repeat(81)]) assert.ok(validateFolderNameInput(bad), JSON.stringify(bad));
+});
+
+test('normalizeFileNameInput adds .csv and rejects invalid names', () => {
+  assert.deepEqual(normalizeFileNameInput(' Q4  Results '), { name: 'Q4 Results.csv', error: null });
+  assert.equal(normalizeFileNameInput('report.CSV').name, 'report.CSV');
+  for (const bad of ['', '  ', 'a/b', 'x:y', '.hidden', 'x'.repeat(121)]) assert.ok(normalizeFileNameInput(bad).error, JSON.stringify(bad));
 });

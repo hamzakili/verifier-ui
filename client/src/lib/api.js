@@ -86,7 +86,13 @@ export const api = {
   folders: () => request('/api/verification-folders'),
   folder: (id) => request(`/api/verification-folders/${encodeURIComponent(id)}`),
   createFolder: (body) => request('/api/verification-folders', { method: 'POST', body }),
-  deleteFolder: (id) => request(`/api/verification-folders/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  /** recursive: also delete the folder's contents (only after the user confirmed what deleteCheck listed). */
+  deleteFolder: (id, { recursive = false } = {}) =>
+    request(`/api/verification-folders/${encodeURIComponent(id)}${recursive ? '?recursive=true' : ''}`, { method: 'DELETE' }),
+  renameFolder: (id, body) => request(`/api/verification-folders/${encodeURIComponent(id)}`, { method: 'PATCH', body }),
+  folderDeleteCheck: (id) => request(`/api/verification-folders/${encodeURIComponent(id)}/delete-check`),
+  renameFile: (id, fileName) => request(`/api/verification-files/${encodeURIComponent(id)}`, { method: 'PATCH', body: { file_name: fileName } }),
+  deleteFile: (id) => request(`/api/verification-files/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Bulk verification jobs (processed in the background by the server)
   bulkImport: (filename, content) => request('/api/bulk-verification/import', { method: 'POST', body: { filename, content } }),

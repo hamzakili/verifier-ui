@@ -83,7 +83,19 @@ export function createStorage(rootDir) {
       }
     },
     stream: (key) => createReadStream(pathFor(key)),
+    /** Delete one stored file. The key is validated like every other access: never outside the root. */
+    async remove(key) {
+      await rm(pathFor(key), { force: true });
+    },
   };
+}
+
+/**
+ * Names the exporter generates. A file whose name is one of these was not renamed by its owner, so
+ * downloads prefix it with the job name; a renamed file downloads under exactly the name it was given.
+ */
+export function isGeneratedFileName(name) {
+  return /^batch_\d{3,}_verified\.csv$/.test(name) || name === 'all_results.csv' || name === 'verification_summary.csv';
 }
 
 /** Neutralize spreadsheet formulas (CSV injection) without touching ordinary values like "+1 555". */
@@ -154,8 +166,9 @@ export function createExporter({ db, storage }) {
       const existing = db.get('SELECT id FROM verification_files WHERE job_id = ? AND IFNULL(batch_id, \'\') = ? AND kind = ?', job.id, batchId || '', kind);
       if (existing) {
         db.run(
-          'UPDATE verification_files SET file_name = ?, storage_key = ?, size_bytes = ?, row_count = ?, sha256 = ?, folder_id = ?, updated_at = ? WHERE id = ?',
-          fileName, storageKey, size, rowCount, sha256, job.job_folder_id, t, existing.id,
+          // file_name is kept: a re-export (e.g. batch retry) must not undo the owner's rename.
+          'UPDATE verification_files SET storage_key = ?, size_bytes = ?, row_count = ?, sha256 = ?, folder_id = ?, updated_at = ? WHERE id = ?',
+          storageKey, size, rowCount, sha256, job.job_folder_id, t, existing.id,
         );
         return existing.id;
       }

@@ -8,8 +8,9 @@ import { formatDateTime, formatNumber } from '../lib/format';
 import { CreateFolderModal } from '../components/bulk/FolderPicker';
 import { JobStatusPill } from '../components/bulk/StatusPill';
 import RenameJobModal from '../components/bulk/RenameJobModal';
+import { DeleteFileModal, DeleteFolderModal, RenameFileModal, RenameFolderModal } from '../components/bulk/FileActions';
+import ActionMenu from '../components/ActionMenu';
 import EmptyState from '../components/EmptyState';
-import Modal from '../components/Modal';
 
 /** "Folders / Files": browse the logical folders that hold verification results. */
 export default function Files() {
@@ -18,25 +19,18 @@ export default function Files() {
   const toast = useToast();
   const [state, setState] = useState({ loading: true, error: null, folder: null, subfolders: [], files: [], breadcrumb: [], job: null });
   const [creating, setCreating] = useState(false);
-  const [deleting, setDeleting] = useState(null);
-  const [renaming, setRenaming] = useState(null); // { id: job id, display_name }
-
-  // Show the new name at once wherever this job appears on the page (no reload needed).
-  const applyRename = (job) => {
-    const label = jobLabel(job);
-    const relabel = (f) => (f && f.job_id === job.id ? { ...f, display_name: label } : f);
-    setState((s) => ({
-      ...s,
-      folder: relabel(s.folder),
-      subfolders: s.subfolders.map(relabel),
-      job: s.job && s.job.id === job.id ? { ...s.job, display_name: label } : s.job,
-      breadcrumb: s.breadcrumb.map((b) => (s.folder?.job_id === job.id && b.id === s.folder.id ? { ...b, display_name: label } : b)),
-    }));
-    toast.success(`Renamed to “${label}”.`);
-  };
+  const [renamingJob, setRenamingJob] = useState(null); // job output folder: { id: job id, display_name }
+  const [renamingFolder, setRenamingFolder] = useState(null);
+  const [deletingFolder, setDeletingFolder] = useState(null);
+  const [renamingFile, setRenamingFile] = useState(null);
+  const [deletingFile, setDeletingFile] = useState(null);
 
   const load = useCallback(async () => {
-    setState((s) => ({ ...s, loading: true }));
+    // A refresh after an edit keeps the table on screen; only the first load shows the spinner.
+    setState((s) => {
+      const sameView = folderId ? s.folder?.id === folderId : !s.folder && !s.error;
+      return sameView ? s : { ...s, loading: true };
+    });
     try {
       if (folderId) {
         const r = await api.folder(folderId);
@@ -54,18 +48,74 @@ export default function Files() {
     load();
   }, [load]);
 
-  const remove = async () => {
-    const f = deleting;
-    setDeleting(null);
-    try {
-      await api.deleteFolder(f.id);
-      toast.success(`Folder “${f.folder_name}” deleted.`);
-      if (f.id === folderId) navigate(state.folder?.parent_folder_id ? `/files/${state.folder.parent_folder_id}` : '/files');
-      else load();
-    } catch (err) {
-      toast.error(err.message);
+  // --- apply changes at once (the server has already saved them; a refresh shows the same) ---
+
+  const applyJobRename = (job) => {
+    const label = jobLabel(job);
+    const relabel = (f) => (f && f.job_id === job.id ? { ...f, display_name: label } : f);
+    setState((s) => ({
+      ...s,
+      folder: relabel(s.folder),
+      subfolders: s.subfolders.map(relabel),
+      job: s.job && s.job.id === job.id ? { ...s.job, display_name: label } : s.job,
+      breadcrumb: s.breadcrumb.map((b) => (s.folder?.job_id === job.id && b.id === s.folder.id ? { ...b, display_name: label } : b)),
+    }));
+    toast.success(`Renamed to “${label}”.`);
+    load();
+  };
+
+  const applyFolderRename = (folder) => {
+    const merge = (f) => (f && f.id === folder.id ? { ...f, ...folder } : f);
+    setState((s) => ({
+      ...s,
+      folder: merge(s.folder),
+      subfolders: s.subfolders.map(merge),
+      breadcrumb: s.breadcrumb.map((b) => (b.id === folder.id ? { ...b, folder_name: folder.folder_name, display_name: folderLabel(folder) } : b)),
+    }));
+    toast.success(`Folder renamed to “${folder.folder_name}”.`);
+    load(); // re-read from the server: counts, paths and breadcrumb exactly as stored
+  };
+
+  const applyFileRename = (file) => {
+    setState((s) => ({ ...s, files: s.files.map((f) => (f.id === file.id ? { ...f, file_name: file.file_name, updated_at: file.updated_at } : f)) }));
+    toast.success(`File renamed to “${file.file_name}”.`);
+    load();
+  };
+
+  const cleanupNote = (r) => (r?.storage_cleanup === 'partial' ? ' Some stored data could not be removed and was logged for cleanup.' : '');
+
+  const onFolderDeleted = (folder, r) => {
+    const what = r?.deleted_folders > 1 || r?.deleted_files ? ` with ${r.deleted_folders - 1} nested folder(s) and ${r.deleted_files} file(s)` : '';
+    toast.success(`Folder “${folderLabel(folder)}” deleted${what}.${cleanupNote(r)}`);
+    if (folder.id === folderId) {
+      // The open folder itself (e.g. a top-level parent) was deleted: go up to where it was.
+      navigate(folder.parent_folder_id ? `/files/${folder.parent_folder_id}` : '/files', { replace: true });
+    } else {
+      setState((s) => ({ ...s, subfolders: s.subfolders.filter((f) => f.id !== folder.id) }));
+      load();
     }
   };
+
+  const onFileDeleted = (file, r) => {
+    setState((s) => ({ ...s, files: s.files.filter((f) => f.id !== file.id) }));
+    toast.success(`File “${file.file_name}” deleted.${cleanupNote(r)}`);
+    load();
+  };
+
+  const folderActions = (f) => [
+    {
+      label: 'Rename',
+      icon: Pencil,
+      disabled: f.is_job_folder && !f.job_id,
+      onSelect: () => (f.job_id ? setRenamingJob({ id: f.job_id, display_name: folderLabel(f) }) : setRenamingFolder(f)),
+    },
+    { label: 'Delete', icon: Trash2, danger: true, onSelect: () => setDeletingFolder(f) },
+  ];
+
+  const fileActions = (f) => [
+    { label: 'Rename', icon: Pencil, onSelect: () => setRenamingFile(f) },
+    { label: 'Delete', icon: Trash2, danger: true, onSelect: () => setDeletingFile(f) },
+  ];
 
   const isEmpty = !state.loading && state.subfolders.length === 0 && state.files.length === 0;
 
@@ -87,18 +137,11 @@ export default function Files() {
           </h1>
           {state.folder?.description && <p className="text-sm text-slate-500">{state.folder.description}</p>}
         </div>
-        <div className="flex gap-2">
-          {state.folder?.job_id && (
-            <button className="btn-secondary" onClick={() => setRenaming({ id: state.folder.job_id, display_name: folderLabel(state.folder) })}>
-              <Pencil className="h-4 w-4" /> Rename
-            </button>
-          )}
-          {state.folder && !state.folder.is_job_folder && isEmpty && (
-            <button className="btn-secondary text-red-700" onClick={() => setDeleting(state.folder)}><Trash2 className="h-4 w-4" /> Delete folder</button>
-          )}
+        <div className="flex items-center gap-2">
           {!state.folder?.is_job_folder && (
             <button className="btn-primary" onClick={() => setCreating(true)}><FolderPlus className="h-4 w-4" /> {state.folder ? 'New Subfolder' : 'Create New Folder'}</button>
           )}
+          {state.folder && <ActionMenu label={`Actions for ${folderLabel(state.folder)}`} items={folderActions(state.folder)} />}
         </div>
       </div>
 
@@ -143,38 +186,29 @@ export default function Files() {
                         {f.is_job_folder ? <Layers className="h-4 w-4 shrink-0 text-indigo-500" /> : <Folder className="h-4 w-4 shrink-0 text-amber-500" />}
                         <span className="truncate">{folderLabel(f)}</span>
                       </Link>
-                      {f.description && <p className="ml-6 text-xs text-slate-500">{f.description}</p>}
+                      {f.description && <p className="ml-6 truncate text-xs text-slate-500">{f.description}</p>}
                     </td>
                     <td className="td text-slate-500">{formatNumber(f.subfolder_count)} folders · {formatNumber(f.file_count)} files</td>
                     <td className="td whitespace-nowrap text-slate-500">{formatDateTime(f.updated_at)}</td>
                     <td className="td whitespace-nowrap text-right">
-                      {f.job_id && (
-                        <button
-                          className="btn-ghost px-2 py-1 text-slate-500 hover:text-indigo-700"
-                          onClick={() => setRenaming({ id: f.job_id, display_name: folderLabel(f) })}
-                          aria-label={`Rename ${folderLabel(f)}`}
-                          title="Rename"
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </button>
-                      )}
-                      {!f.is_job_folder && f.subfolder_count === 0 && f.file_count === 0 && (
-                        <button className="btn-ghost px-2 py-1 text-slate-500 hover:text-red-700" onClick={() => setDeleting(f)} aria-label={`Delete ${f.folder_name}`} title="Delete empty folder">
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
+                      <ActionMenu label={`Actions for ${folderLabel(f)}`} items={folderActions(f)} />
                     </td>
                   </tr>
                 ))}
                 {state.files.map((f) => (
                   <tr key={f.id} className="hover:bg-slate-50/60">
-                    <td className="td"><span className="flex items-center gap-2 text-slate-900"><FileText className="h-4 w-4 text-slate-400" />{f.file_name}</span></td>
+                    <td className="td max-w-[28rem]">
+                      <span className="flex min-w-0 items-center gap-2 text-slate-900" title={f.file_name}>
+                        <FileText className="h-4 w-4 shrink-0 text-slate-400" /><span className="truncate">{f.file_name}</span>
+                      </span>
+                    </td>
                     <td className="td text-slate-500">{formatBytes(f.size_bytes)}{f.row_count != null && ` · ${formatNumber(f.row_count)} rows`}</td>
                     <td className="td whitespace-nowrap text-slate-500">{formatDateTime(f.updated_at)}</td>
-                    <td className="td text-right">
+                    <td className="td whitespace-nowrap text-right">
                       <button className="btn-ghost px-2 py-1" onClick={() => downloadFromApi(downloadPaths.file(f.id), f.file_name).catch((e) => toast.error(e.message))} aria-label={`Download ${f.file_name}`} title="Download">
                         <Download className="h-4 w-4" />
                       </button>
+                      <ActionMenu label={`Actions for ${f.file_name}`} items={fileActions(f)} />
                     </td>
                   </tr>
                 ))}
@@ -193,19 +227,11 @@ export default function Files() {
           load();
         }}
       />
-      <RenameJobModal job={renaming} onClose={() => setRenaming(null)} onRenamed={applyRename} />
-      <Modal
-        open={Boolean(deleting)}
-        onClose={() => setDeleting(null)}
-        title="Delete folder?"
-        description={deleting ? `“${deleting.folder_name}” is empty and will be removed.` : ''}
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => setDeleting(null)}>Cancel</button>
-            <button className="btn bg-red-600 text-white hover:bg-red-700" onClick={remove}>Delete</button>
-          </>
-        }
-      />
+      <RenameJobModal job={renamingJob} onClose={() => setRenamingJob(null)} onRenamed={applyJobRename} />
+      <RenameFolderModal folder={renamingFolder} onClose={() => setRenamingFolder(null)} onRenamed={applyFolderRename} />
+      <DeleteFolderModal folder={deletingFolder} onClose={() => setDeletingFolder(null)} onDeleted={onFolderDeleted} />
+      <RenameFileModal file={renamingFile} onClose={() => setRenamingFile(null)} onRenamed={applyFileRename} />
+      <DeleteFileModal file={deletingFile} onClose={() => setDeletingFile(null)} onDeleted={onFileDeleted} />
     </div>
   );
 }

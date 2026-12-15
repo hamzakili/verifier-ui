@@ -9,6 +9,7 @@
 import express from 'express';
 import { ApiError } from '../errors.js';
 import { BATCH_SIZES, planBatches } from './importer.js';
+import { isGeneratedFileName } from './exporter.js';
 
 const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
@@ -17,7 +18,7 @@ function contentDisposition(name) {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
-export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter, requestedMode }) {
+export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter, requestedMode, logger = console }) {
   const r = express.Router();
 
   r.use((req, res, next) => {
@@ -27,6 +28,20 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
     next();
   });
   if (limiter) r.use(limiter);
+
+  /** Remove stored bytes after the records are gone. Failures are logged, not hidden: 'done' | 'partial'. */
+  async function removeStored(keys) {
+    let failed = 0;
+    for (const key of keys) {
+      try {
+        await storage.remove(key);
+      } catch (err) {
+        failed += 1;
+        logger.error?.(`[bulk] ${JSON.stringify({ event: 'storage_cleanup_failed', storage_key: key, error: err.message })}`);
+      }
+    }
+    return failed ? 'partial' : 'done';
+  }
 
   async function sendFile(res, file, downloadName) {
     if (!(await storage.exists(file.storage_key))) {
@@ -46,6 +61,7 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
     });
   }
   const jobFileName = (jobId, ownerId, fileName) => {
+    if (!isGeneratedFileName(fileName)) return fileName; // renamed by its owner: download under that exact name
     const job = jobs.requireJob(ownerId, jobId);
     const base = job.job_name.replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 80);
     return `${base}_${fileName}`;
@@ -67,10 +83,45 @@ export function createBulkRouter({ jobs, folders, storage, resolveOwner, limiter
     res.json({ success: true, ...folders.detail(req.ownerId, req.params.id) });
   });
 
-  r.delete('/verification-folders/:id', (req, res) => {
-    folders.remove(req.ownerId, req.params.id);
-    res.json({ success: true, message: 'Folder deleted.' });
+  /** Rename a folder (same id; paths update everywhere). Job output folders: rename the job instead. */
+  r.patch('/verification-folders/:id', (req, res) => {
+    res.json({ success: true, message: 'Folder renamed.', folder: folders.rename(req.ownerId, req.params.id, req.body || {}) });
   });
+
+  /** What deleting the folder would remove, and whether it is allowed (shown before confirming). */
+  r.get('/verification-folders/:id/delete-check', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, ...folders.deleteCheck(req.ownerId, req.params.id) });
+  });
+
+  /**
+   * Delete a folder. A folder with contents needs ?recursive=true (sent only after the user confirmed
+   * what deleteCheck listed). Stored files are removed after the database commit; a failed removal
+   * leaves an unreachable file behind (logged), never a record pointing at a missing file.
+   */
+  r.delete(
+    '/verification-folders/:id',
+    asyncRoute(async (req, res) => {
+      const recursive = req.query.recursive === 'true' || req.body?.recursive === true;
+      const { deleted_folders, deleted_files, jobs_kept, storage_keys } = folders.remove(req.ownerId, req.params.id, { recursive });
+      const cleanup = await removeStored(storage_keys);
+      res.json({ success: true, message: 'Folder deleted.', deleted_folders, deleted_files, jobs_kept, storage_cleanup: cleanup });
+    }),
+  );
+
+  /** Rename a result file: only the name changes (the stored file, its job and batch links stay). */
+  r.patch('/verification-files/:id', (req, res) => {
+    res.json({ success: true, message: 'File renamed.', file: folders.renameFile(req.ownerId, req.params.id, req.body || {}) });
+  });
+
+  r.delete(
+    '/verification-files/:id',
+    asyncRoute(async (req, res) => {
+      const { file, storage_key } = folders.removeFile(req.ownerId, req.params.id);
+      const cleanup = await removeStored([storage_key]);
+      res.json({ success: true, message: 'File deleted.', file: { id: file.id, file_name: file.file_name }, storage_cleanup: cleanup });
+    }),
+  );
 
   r.get(
     '/verification-files/:id/download',

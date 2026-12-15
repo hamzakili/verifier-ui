@@ -876,9 +876,32 @@ test('database: migration 3 is additive — an existing database keeps its jobs 
   db.raw.exec('DROP TABLE registry_sync_queue; DELETE FROM schema_migrations WHERE id = 3;');
   db.close();
   db = openBulkDatabase(file, { logger: quiet });
-  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4]); // 4: display_name (also additive)
+  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4, 5]); // 4: display_name, 5: folder deleted_at (both additive)
   assert.equal(db.get("SELECT folder_name FROM verification_folders WHERE id = 'f1'").folder_name, 'F');
   assert.equal(db.get('SELECT COUNT(*) n FROM registry_sync_queue').n, 0);
+  db.close();
+});
+
+test('database: migration 5 is additive — existing folders are kept and stay visible; names stay unique among live folders', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'db-mig5-'));
+  const file = join(dir, 'db.sqlite');
+  let db = openBulkDatabase(file, { logger: quiet });
+  // Simulate a database from before migration 5 (the deployed state: migrations 1-4).
+  db.raw.exec(`
+    DROP INDEX ux_folders_owner_parent_name;
+    ALTER TABLE verification_folders DROP COLUMN deleted_at;
+    CREATE UNIQUE INDEX ux_folders_owner_parent_name ON verification_folders (owner_id, IFNULL(parent_folder_id, ''), lower(folder_name));
+    DELETE FROM schema_migrations WHERE id = 5;
+  `);
+  db.run("INSERT INTO verification_folders (id, owner_id, folder_name, created_at, updated_at) VALUES ('p', 'o', '12.14.26', 'now', 'now')");
+  db.run("INSERT INTO verification_folders (id, owner_id, parent_folder_id, folder_name, created_at, updated_at) VALUES ('c', 'o', 'p', 'DIMX', 'now', 'now')");
+  db.close();
+  db = openBulkDatabase(file, { logger: quiet });
+  assert.deepEqual(db.migrations().map((m) => m.id), [1, 2, 3, 4, 5]);
+  assert.deepEqual(db.all('SELECT id, folder_name, deleted_at FROM verification_folders ORDER BY id').map((r) => [r.id, r.folder_name, r.deleted_at]), [['c', 'DIMX', null], ['p', '12.14.26', null]]);
+  assert.throws(() => db.run("INSERT INTO verification_folders (id, owner_id, folder_name, created_at, updated_at) VALUES ('p2', 'o', '12.14.26', 'now', 'now')"), /UNIQUE/);
+  db.run("UPDATE verification_folders SET deleted_at = 'now' WHERE id IN ('p', 'c')");
+  db.run("INSERT INTO verification_folders (id, owner_id, folder_name, created_at, updated_at) VALUES ('p2', 'o', '12.14.26', 'now', 'now')"); // a deleted name is free again
   db.close();
 });
 

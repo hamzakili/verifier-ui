@@ -223,6 +223,21 @@ const MIGRATIONS = [
     name: 'bulk_job_display_name',
     sql: `ALTER TABLE bulk_verification_jobs ADD COLUMN display_name TEXT;`,
   },
+  {
+    // Deleting a folder tree that a finished bulk job used (its destination or results folder).
+    // Job records keep pointing at those folders (NOT NULL / ON DELETE RESTRICT), so such folders are
+    // marked deleted and hidden instead of removed; their files are still deleted. Additive: no
+    // existing row changes. The unique-name index is rebuilt to ignore deleted folders, so a new
+    // folder may reuse the name of a deleted one (same columns; only the WHERE clause is added).
+    id: 5,
+    name: 'folder_soft_delete',
+    sql: `
+      ALTER TABLE verification_folders ADD COLUMN deleted_at TEXT;
+      DROP INDEX IF EXISTS ux_folders_owner_parent_name;
+      CREATE UNIQUE INDEX ux_folders_owner_parent_name
+        ON verification_folders (owner_id, IFNULL(parent_folder_id, ''), lower(folder_name)) WHERE deleted_at IS NULL;
+    `,
+  },
 ];
 
 /**
