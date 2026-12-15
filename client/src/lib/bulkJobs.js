@@ -179,3 +179,11 @@ export function normalizeFileNameInput(raw) {
   return { name, error: null };
 }
 
+
+/**
+ * Delete-folder confirmation: the typed text must be exactly the folder name shown in the dialog.
+ * No trimming, no case folding, no partial match; an empty name never confirms.
+ */
+export function folderDeleteConfirmed(typed, folderName) {
+  return typeof typed === 'string' && typeof folderName === 'string' && folderName.length > 0 && typed === folderName;
+}

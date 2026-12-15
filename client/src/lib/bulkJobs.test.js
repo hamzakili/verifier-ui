@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildFolderTree, filterFolderTree, batchDisplayStatus, isActiveJob, formatBytes, formatDuration, JOB_STATUS_META, BATCH_STATUS_META, batchProviderNote, REGISTRY_SYNC_META, jobLabel, folderLabel, validateJobName, validateFolderNameInput, normalizeFileNameInput } from './bulkJobs.js';
+import { buildFolderTree, filterFolderTree, batchDisplayStatus, isActiveJob, formatBytes, formatDuration, JOB_STATUS_META, BATCH_STATUS_META, batchProviderNote, REGISTRY_SYNC_META, jobLabel, folderLabel, validateJobName, validateFolderNameInput, normalizeFileNameInput, folderDeleteConfirmed } from './bulkJobs.js';
 
 const folders = [
   { id: 'c', folder_name: 'Client B', parent_folder_id: 'a' },
@@ -79,4 +79,21 @@ test('normalizeFileNameInput adds .csv and rejects invalid names', () => {
   assert.deepEqual(normalizeFileNameInput(' Q4  Results '), { name: 'Q4 Results.csv', error: null });
   assert.equal(normalizeFileNameInput('report.CSV').name, 'report.CSV');
   for (const bad of ['', '  ', 'a/b', 'x:y', '.hidden', 'x'.repeat(121)]) assert.ok(normalizeFileNameInput(bad).error, JSON.stringify(bad));
+});
+
+test('folder delete confirmation: only the exact folder name enables Delete', () => {
+  assert.equal(folderDeleteConfirmed('sample', 'sample'), true, 'correct name');
+  assert.equal(folderDeleteConfirmed('Email Verification – December 14, 2026', 'Email Verification – December 14, 2026'), true);
+  assert.equal(folderDeleteConfirmed('', 'sample'), false, 'empty input');
+  assert.equal(folderDeleteConfirmed('sampel', 'sample'), false, 'incorrect name');
+  assert.equal(folderDeleteConfirmed('Sample', 'sample'), false, 'case mismatch');
+  assert.equal(folderDeleteConfirmed('SAMPLE', 'sample'), false, 'case mismatch');
+  assert.equal(folderDeleteConfirmed('samp', 'sample'), false, 'partial');
+  assert.equal(folderDeleteConfirmed('sample ', 'sample'), false, 'trailing space is not trimmed');
+  assert.equal(folderDeleteConfirmed(' sample', 'sample'), false, 'leading space is not trimmed');
+  assert.equal(folderDeleteConfirmed('12.14.26', '12.14.26'), true);
+  assert.equal(folderDeleteConfirmed('12-14-26', '12.14.26'), false);
+  assert.equal(folderDeleteConfirmed('Email Verification - December 14, 2026', 'Email Verification – December 14, 2026'), false, 'hyphen is not an en dash');
+  assert.equal(folderDeleteConfirmed('', ''), false, 'an empty name never confirms');
+  assert.equal(folderDeleteConfirmed(undefined, 'sample'), false);
 });
